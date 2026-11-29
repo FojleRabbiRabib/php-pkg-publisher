@@ -193,6 +193,8 @@ def test_the_file_pattern_matches_the_asset_name_rule(value: str) -> None:
     "path",
     [
         "sync.php",
+        "sync-settings.php",
+        "sync-settings%2ephp",
         "hooks/sync.php",
         "a.php",
         "hooks/sync.php/x",

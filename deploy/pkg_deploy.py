@@ -437,6 +437,12 @@ def rules(layout: Layout) -> list[Rule]:
         ),
         Rule(source="products.yml", target=layout.etc_dir / "products.yml", mode=0o644),
         Rule(source="web/docroot.htaccess", target=layout.docroot / ".htaccess", mode=0o644),
+        # the settings first: the receiver needs them, and a rollback removes them last
+        Rule(
+            source="web/sync-settings.php",
+            target=layout.docroot / "sync-settings.php",
+            mode=0o644,
+        ),
         Rule(source="web/sync.php", target=layout.docroot / "sync.php", mode=0o644),
         Rule(source="deploy/pkg_deploy.py", target=layout.self_path, mode=0o755),
     ]
@@ -448,6 +454,7 @@ REQUIRED: Final = (
     "products.yml",
     "web/docroot.htaccess",
     "web/sync.php",
+    "web/sync-settings.php",
     "deploy/pkg_deploy.py",
 )
 
@@ -865,6 +872,7 @@ class Deployer:
             in {
                 layout.docroot / ".htaccess",
                 layout.docroot / "sync.php",
+                layout.docroot / "sync-settings.php",
                 layout.etc_dir / "products.yml",
                 layout.self_path,
             }

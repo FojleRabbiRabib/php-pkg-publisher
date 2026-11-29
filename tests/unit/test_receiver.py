@@ -9,13 +9,14 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -463,31 +464,43 @@ def _free_port() -> int:
         return int(probe.getsockname()[1])
 
 
+def _settings_php(nudge_dir: object, secret_file: object) -> str:
+    """The settings file the receiver reads beside itself, with the two values as given."""
+    return (
+        "<?php\ndeclare(strict_types=1);\nreturn ["
+        f"'nudge_dir' => {nudge_dir}, 'secret_file' => {secret_file}];\n"
+    )
+
+
 @contextlib.contextmanager
 def _serving(
     tmp_path: Path,
     *,
-    file_literal: str | None = None,
+    settings: str | None = None,
+    prepare: Callable[[Path], None] | None = None,
     php_options: tuple[str, ...] = (),
     edits: tuple[tuple[str, str], ...] = (),
 ) -> Iterator[tuple[str, World, Path]]:
     """The real file behind PHP's built-in server; also the path of the file its stderr goes to.
 
-    `file_literal` replaces the PHP string literal that names the file holding the shared secret;
-    `edits` are (old, new) source replacements, for provoking what a test cannot reach otherwise.
+    `settings` is the text of `sync-settings.php` (the right paths when left out); `prepare` is
+    called with the docroot before the server starts; `edits` are (old, new) source replacements,
+    for provoking what a test cannot reach otherwise.
     """
     world = World(tmp_path)
-    source = (ROOT / "web" / "sync.php").read_text(encoding="utf-8")
-    patched = source.replace("/var/lib/php-pkg-publisher/nudge", str(world.nudge_dir)).replace(
-        "'/etc/php-pkg-publisher-webhook/secret'", file_literal or f"'{world.secret_file}'"
-    )
-    assert patched != source
+    patched = (ROOT / "web" / "sync.php").read_text(encoding="utf-8")
     for old, new in edits:
         assert old in patched
         patched = patched.replace(old, new, 1)
     docroot = tmp_path / "docroot"
     docroot.mkdir()
     (docroot / "sync.php").write_text(patched, encoding="utf-8")
+    (docroot / "sync-settings.php").write_text(
+        settings or _settings_php(repr(str(world.nudge_dir)), repr(str(world.secret_file))),
+        encoding="utf-8",
+    )
+    if prepare is not None:
+        prepare(docroot)
     log = tmp_path / "server.log"
     port = _free_port()
     with log.open("wb") as errors:
@@ -556,11 +569,16 @@ def test_a_real_delivery_is_202_with_an_empty_body_and_no_php_banner(
 
 
 def test_a_real_error_is_a_bare_500_and_the_log_names_only_the_class(tmp_path: Path) -> None:
-    # A path with a null byte makes PHP throw a ValueError that the code did not expect, and the
-    # server is started with display_errors on, as a careless host would have it.
+    # The secret read throws a ValueError whose message holds a path, which the code did not
+    # expect, and the server is started with display_errors on, as a careless host would have it.
+    throwing = (
+        "$raw = @file_get_contents($this->secretFile, false, null, 0, 4096);",
+        "$raw = (static function (): string { "
+        "throw new \\ValueError('/nonexistent/secret null bytes'); })();",
+    )
     with _serving(
         tmp_path,
-        file_literal='"/nonexistent/secret\\0file"',
+        edits=(throwing,),
         php_options=("-d", "display_errors=1", "-d", "log_errors=1"),
     ) as (url, world, log):
         status, headers, body = _send(url)
@@ -593,6 +611,121 @@ def test_a_real_500_writes_its_reason_code_to_the_error_log(tmp_path: Path) -> N
         status, _, body = _send(url)
     assert (status, body) == (500, b"")
     assert "pkg-hook: secret-unusable" in log.read_text(encoding="utf-8")
+
+
+def _settings_cases(world_dir: str) -> dict[str, str]:
+    good_secret = repr(world_dir + "/secret")
+    good_nudge = repr(world_dir + "/nudge")
+    returned = f"return ['nudge_dir' => {good_nudge}, 'secret_file' => {good_secret}];\n"
+    return {
+        "an extra key": (
+            "<?php return ['nudge_dir' => "
+            + good_nudge
+            + ", 'secret_file' => "
+            + good_secret
+            + ", "
+            "'extra' => '/x'];"
+        ),
+        "a missing key": "<?php return ['nudge_dir' => " + good_nudge + "];",
+        "a relative path": _settings_php("'nudge'", good_secret),
+        "a parent segment": _settings_php(repr(world_dir + "/../nudge"), good_secret),
+        "a dot segment": _settings_php(repr(world_dir + "/./nudge"), good_secret),
+        "a trailing slash": _settings_php(repr(world_dir + "/nudge/"), good_secret),
+        "an empty segment": _settings_php(repr(world_dir + "//nudge"), good_secret),
+        "a null byte": _settings_php(good_nudge, '"/etc/secret\\0x"'),
+        "a space": _settings_php(repr(world_dir + "/a b"), good_secret),
+        "a path over 200 bytes": _settings_php(repr("/" + "a" * 200), good_secret),
+        "a number for a path": _settings_php(good_nudge, "42"),
+        # no `declare` here: it must be the first statement, and printing before it is a compile
+        # error that PHP reports itself, which is not what these cases test
+        "a blank line before the tag": "\n<?php " + returned,
+        "a byte order mark before the tag": "﻿<?php " + returned,
+        "an echo in the file": "<?php echo 'x'; " + returned,
+        "not an array": "<?php return 'sync';",
+        "a syntax error": "<?php return [;",
+        "no return value": "<?php $x = 1;",
+    }
+
+
+@pytest.mark.parametrize("name", list(_settings_cases("/x")))
+@pytest.mark.parametrize("method", ["POST", "GET"])
+def test_an_unusable_settings_file_is_a_bare_500_that_names_only_its_reason(
+    tmp_path: Path, name: str, method: str
+) -> None:
+    with _serving(
+        tmp_path, settings=_settings_cases(str(tmp_path))[name], php_options=("-d", "log_errors=1")
+    ) as (url, world, log):
+        status, headers, body = _send(url, method=method)
+    assert (status, body) == (500, b"")
+    assert headers["Cache-Control"] == "no-store"
+    text = log.read_text(encoding="utf-8")
+    assert text.count("pkg-hook:") == 1
+    assert "pkg-hook: settings-unusable" in text
+    assert str(tmp_path) not in text
+    assert not world.nudge.exists()
+
+
+def test_a_missing_settings_file_is_a_500_and_nothing_is_nudged(tmp_path: Path) -> None:
+    with _serving(
+        tmp_path,
+        prepare=lambda docroot: (docroot / "sync-settings.php").unlink(),
+        php_options=("-d", "log_errors=1"),
+    ) as (url, world, log):
+        status, _, body = _send(url)
+    assert (status, body) == (500, b"")
+    assert "pkg-hook: settings-unusable" in log.read_text(encoding="utf-8")
+    assert not world.nudge.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_an_unreadable_settings_file_is_a_500_that_leaves_no_path_in_the_log(
+    tmp_path: Path,
+) -> None:
+    with _serving(
+        tmp_path,
+        prepare=lambda docroot: (docroot / "sync-settings.php").chmod(0),
+        php_options=("-d", "log_errors=1", "-d", "display_errors=1"),
+    ) as (url, world, log):
+        status, _, body = _send(url)
+    assert (status, body) == (500, b"")
+    text = log.read_text(encoding="utf-8")
+    assert "pkg-hook: settings-unusable" in text
+    assert str(tmp_path) not in text
+    assert not world.nudge.exists()
+
+
+def test_a_linked_settings_file_is_refused_even_when_it_is_right(tmp_path: Path) -> None:
+    def link(docroot: Path) -> None:
+        real = docroot.parent / "elsewhere.php"
+        (docroot / "sync-settings.php").rename(real)
+        (docroot / "sync-settings.php").symlink_to(real)
+
+    with _serving(tmp_path, prepare=link, php_options=("-d", "log_errors=1")) as (url, world, log):
+        status, _, body = _send(url)
+    assert (status, body) == (500, b"")
+    assert "pkg-hook: settings-unusable" in log.read_text(encoding="utf-8")
+    assert not world.nudge.exists()
+
+
+def test_a_path_with_dots_inside_a_segment_is_accepted(tmp_path: Path) -> None:
+    nudge = tmp_path / "a..b" / "nudge.d"
+    nudge.mkdir(parents=True)
+    settings = _settings_php(repr(str(nudge)), repr(str(tmp_path / "secret")))
+    with _serving(tmp_path, settings=settings) as (url, _, _log):
+        status, _, _ = _send(url)
+    assert status == 202
+    assert (nudge / "sync").is_file()
+
+
+def test_the_nudge_file_the_path_unit_watches_is_the_one_the_receiver_creates() -> None:
+    settings = (ROOT / "web" / "sync-settings.php").read_text(encoding="utf-8")
+    (nudge_dir,) = re.findall(r"'nudge_dir' => '([^']+)'", settings)
+    unit = (ROOT / "deploy" / "systemd" / "php-pkg-publisher.path").read_text(encoding="utf-8")
+    (watched,) = re.findall(r"^PathExists=(.+)$", unit, re.MULTILINE)
+    # the receiver makes `<nudge_dir>/sync`; the publisher's own setting names the same file
+    assert watched == nudge_dir + "/sync"
+    source = (ROOT / "web" / "sync.php").read_text(encoding="utf-8")
+    assert "$this->nudgeDir . '/sync'" in source
 
 
 def test_a_real_get_is_405_and_names_post(server: tuple[str, World]) -> None:

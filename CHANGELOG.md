@@ -393,6 +393,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The webhook receiver reads its two paths (the nudge directory and the webhook secret file) from
+  `sync-settings.php`, a file installed beside it from the signed tag, instead of constants in
+  `sync.php` (`receiver`). A missing, linked or wrong settings file is a bare 500 with the new reason
+  `settings-unusable`. The deploy installs and checks the file with the other web files, and the
+  docroot rules answer a direct request for it with a 404. This is the first step toward running
+  more than one publisher instance on a host.
 - `publisher.yml` requires a `watch:` section (`host`: the public name, `origin`: the public IP
   address of the origin). The settings loader no longer imports the signer, so the watch does not
   load the publish modules.

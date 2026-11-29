@@ -38,6 +38,7 @@ SOURCES: Final = (
     "products.yml",
     "web/docroot.htaccess",
     "web/sync.php",
+    "web/sync-settings.php",
     "deploy/pkg_deploy.py",
     "deploy/systemd",
 )
@@ -83,6 +84,7 @@ INSTALLED: Final = {
     ),
     f"{DOCROOT}/.htaccess": ("web/docroot.htaccess", "644"),
     f"{DOCROOT}/sync.php": ("web/sync.php", "644"),
+    f"{DOCROOT}/sync-settings.php": ("web/sync-settings.php", "644"),
     SCRIPT: ("deploy/pkg_deploy.py", "755"),
 }
 
@@ -523,6 +525,7 @@ def test_a_signed_tag_installs_root_owned_files_behind_the_immutable_docroot(
         "apt",
         "keyring",
         "rpm",
+        "sync-settings.php",
         "sync.php",
     ]
     # the running units stop before the files change and start again after

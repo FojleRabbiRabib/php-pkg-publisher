@@ -114,12 +114,13 @@ def test_the_directories_created_are_the_settings_directories() -> None:
 
 def test_the_host_setup_section_names_what_the_code_the_receiver_and_setup_use() -> None:
     receiver = (ROOT / "web" / "sync.php").read_text(encoding="utf-8")
-    (secret,) = re.findall(r"const SECRET_FILE = '([^']+)';", receiver)
+    settings = (ROOT / "web" / "sync-settings.php").read_text(encoding="utf-8")
+    (secret,) = re.findall(r"'secret_file' => '([^']+)'", settings)
     (minimum,) = re.findall(r"const MIN_SECRET_BYTES = (\d+);", receiver)
     assert f"-o root -g <web-group> {posixpath.dirname(secret)}\n" in TEXT
     assert f"-g <web-group> <webhook-secret-file> {secret}\n" in TEXT
     assert f'"$(wc -c < {secret})" -ge {minimum}' in TEXT
-    (nudge,) = re.findall(r"const NUDGE_DIR = '([^']+)';", receiver)
+    (nudge,) = re.findall(r"'nudge_dir' => '([^']+)'", settings)
     assert f"-g <web-group> {nudge}\n" in TEXT
     service = (UNITS / "php-pkg-publisher.service").read_text(encoding="utf-8")
     assert "WorkingDirectory=/opt/php-pkg-publisher" in service
@@ -149,6 +150,7 @@ def test_the_host_setup_section_names_what_the_code_the_receiver_and_setup_use()
         "products.yml",
         "web/docroot.htaccess",
         "web/sync.php",
+        "web/sync-settings.php",
         "deploy/pkg_deploy.py",
     }
     assert "installs the code in `/opt/php-pkg-publisher/publisher`, `products.yml`, the units" in (
@@ -304,7 +306,7 @@ def test_the_site_layout_the_rollback_and_rotation_steps_describe_is_the_codes(
     assert "shows the primary key as a stub (`sec#`)" in TEXT
     assert "runuser -u <publisher-user> -- gpg --homedir <signing-home> --list-secret-keys" in TEXT
     assert "/etc/php-pkg-publisher-webhook/secret" in TEXT
-    assert "/etc/php-pkg-publisher-webhook/secret" in (ROOT / "web/sync.php").read_text(
+    assert "/etc/php-pkg-publisher-webhook/secret" in (ROOT / "web/sync-settings.php").read_text(
         encoding="utf-8"
     )
 
@@ -330,7 +332,9 @@ def test_the_receiver_reasons_the_runbook_lists_are_the_codes() -> None:
         "nudge-failed",
         "secret-unusable",
     ]
-    for reason in (*reasons, "internal-error"):
+    # the one the file decides before the receiver exists: its settings file cannot be used
+    assert re.findall(r"\$report\('([a-z-]+)'\)", source) == ["settings-unusable"]
+    for reason in (*reasons, "settings-unusable", "internal-error"):
         assert f"`{reason}`" in TEXT
     assert "pkg-hook: " in source
     assert "`pkg-hook:`" in TEXT

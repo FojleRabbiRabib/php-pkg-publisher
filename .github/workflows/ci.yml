@@ -41,6 +41,7 @@ jobs:
       - name: PHP receiver
         run: |
           php -l web/sync.php
+          php -l web/sync-settings.php
           vendor/bin/phpcs
           vendor/bin/phpstan analyse --no-progress
       - name: Shell

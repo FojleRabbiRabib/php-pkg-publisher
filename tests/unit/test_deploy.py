@@ -32,6 +32,7 @@ TREE: Final = {
     "products.yml": b"products: []\n",
     "web/docroot.htaccess": b"# rules one\n",
     "web/sync.php": b"<?php // one\n",
+    "web/sync-settings.php": b"<?php return []; // one\n",
     "deploy/pkg_deploy.py": b"# the deploy script, one\n",
     "deploy/systemd/php-pkg-publisher.service": b"[Service]\n",
     "deploy/systemd/php-pkg-publisher.timer": b"[Timer]\n",
@@ -142,12 +143,13 @@ def test_a_signed_tag_installs_the_known_files_and_records_them(
     assert site.read("units/php-pkg-publisher.timer") == b"[Timer]\n"
     assert site.read("home/docroot/.htaccess") == b"# rules one\n"
     assert site.read("home/docroot/sync.php") == b"<?php // one\n"
+    assert site.read("home/docroot/sync-settings.php") == b"<?php return []; // one\n"
     assert layout.self_path.read_bytes() == b"# the deploy script, one\n"
     assert stat.S_IMODE(layout.self_path.stat().st_mode) == 0o755
     assert stat.S_IMODE((layout.code_dir / "publisher" / "__main__.py").stat().st_mode) == 0o644
     manifest = json.loads(layout.manifest.read_text(encoding="utf-8"))
     assert manifest["version"] == "v1.0.0"
-    assert len(manifest["files"]) == 9
+    assert len(manifest["files"]) == 10
     assert site.deployer.check() == []
 
 
@@ -352,6 +354,8 @@ def test_a_tree_with_a_link_a_missing_file_or_a_stray_unit_is_refused(
 ) -> None:
     without = {name: data for name, data in TREE.items() if name != "web/sync.php"}
     assert _refusal(site, signed_bundle(tmp_path, keys, without, "v1.0.0")) == "tree-invalid"
+    no_settings = {name: data for name, data in TREE.items() if name != "web/sync-settings.php"}
+    assert _refusal(site, signed_bundle(tmp_path, keys, no_settings, "v1.0.3")) == "tree-invalid"
     stray = {**TREE, "deploy/systemd/evil.service": b"[Service]\n"}
     assert _refusal(site, signed_bundle(tmp_path, keys, stray, "v1.0.1")) == "tree-invalid"
     linked = tmp_path / "linked"
@@ -573,6 +577,8 @@ def test_only_the_newest_backups_are_kept(
         (lambda s: (s.layout.docroot / "sync.php").write_bytes(b"x"), "content changed"),
         (lambda s: (s.layout.docroot / "sync.php").chmod(0o666), "mode changed"),
         (lambda s: (s.layout.docroot / "sync.php").unlink(), "missing"),
+        (lambda s: (s.layout.docroot / "sync-settings.php").write_bytes(b"x"), "content changed"),
+        (lambda s: (s.layout.docroot / "sync-settings.php").unlink(), "missing"),
         (lambda s: (s.layout.docroot / "evil.php").write_bytes(b"x"), "unknown entry"),
         (lambda s: setattr(s.host, "flag", False), "not immutable"),
         (lambda s: s.layout.docroot.parent.chmod(0o777), "above the docroot"),

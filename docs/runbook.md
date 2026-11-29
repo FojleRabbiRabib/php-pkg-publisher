@@ -122,6 +122,7 @@ and others (mode `0600`).
 
 Every server error the receiver decides on, or catches, writes one line to PHP's error log (where
 its `error_log` setting points): the prefix `pkg-hook:` and a reason, which is
+`settings-unusable` (the settings file beside the receiver is missing, linked or wrong),
 `nudge-directory-missing`, `secret-unusable`, `guid-directory-unusable`, `nudge-failed`, or
 `internal-error` followed by the exception class. A line never holds a path, a secret or an
 exception message. A fatal error PHP cannot catch (the memory or time limit) is a bare 500 that PHP
@@ -138,7 +139,7 @@ checks its signature before anything from it is installed). The commands were ru
 Ubuntu 22.04 container; what the web server and systemd do with the result is checked on the
 staging site, not here. `<docroot>` is the web server's document root for the site; `<site-root>`
 is outside it. Nothing from the checkout is copied by hand except the deploy script (step 7): the
-first deploy (step 8) installs the code, `products.yml`, the units and the two web files, so every
+first deploy (step 8) installs the code, `products.yml`, the units and the three web files, so every
 later deploy replaces exactly what the first one put there.
 
 One rule decides the layout: the web server's user runs PHP, so it must never be able to change
@@ -220,8 +221,9 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    runuser -u <publisher-user> -- gpgconf --homedir <signing-home> --kill gpg-agent
    ```
 
-6. Lock the docroot. The deploy (step 8) puts the two web files in it: `sync.php`, which the rule
-   in `.htaccess` serves as `/hooks/sync`, and `.htaccess`. Root owns every file there: the
+6. Lock the docroot. The deploy (step 8) puts the three web files in it: `sync.php`, which the rule
+   in `.htaccess` serves as `/hooks/sync`, `sync-settings.php`, which holds the two paths the
+   receiver uses, and `.htaccess`. Root owns every file there: the
    publisher never writes in `<docroot>` (it flips `current` inside `<site-root>`) and the web
    server's user only reads. Root makes the two links once; they point into `<site-root>`, so the
    links never change. `keyring/` holds the two keyring packages, built offline and placed by hand;
@@ -232,8 +234,8 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    `<docroot>`, and `<docroot>` carries the immutable flag, which stops a rename, a delete and any
    new entry in it, even by its owner. `<docroot>` must already exist and hold only the site's
    files: the commands make root the owner of everything in it, and the deploy check reports every
-   entry except `.htaccess`, `sync.php`, `apt`, `rpm` and `keyring`, so remove a panel's default
-   files first. The site user can no longer create entries in `<docroot-parent>`, so anything it
+   entry except `.htaccess`, `sync.php`, `sync-settings.php`, `apt`, `rpm` and `keyring`, so
+   remove a panel's default files first. The site user can no longer create entries in `<docroot-parent>`, so anything it
    must write there (logs, caches, uploads) has to live in folders it already owns or somewhere
    else. The flag needs a file system that supports it (ext4 and xfs do), and a tool that writes
    into `<docroot>`, such as a certificate client leaving challenge files there, then fails: keep
@@ -327,7 +329,7 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    ```
 
 8. Deploy the first tag by hand, from the same checkout. This installs the
-   code in `/opt/php-pkg-publisher/publisher`, `products.yml`, the units and the two web files,
+   code in `/opt/php-pkg-publisher/publisher`, `products.yml`, the units and the three web files,
    and records them, so that later deploys and the check know what they put there. It prints
    `deployed <tag>`. Then enable the units, with the deploy check last, as in "Starting,
    stopping and recovering the units":
