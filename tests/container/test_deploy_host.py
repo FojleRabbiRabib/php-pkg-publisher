@@ -46,8 +46,14 @@ SOURCES: Final = (
 SITE_HOME: Final = "/srv/www/site"
 DOCROOT: Final = f"{SITE_HOME}/public_html"
 SITE_ROOT: Final = "/srv/pkg/site"
-SCRIPT: Final = pkg_deploy.SELF_PATH.as_posix()
-STATE: Final = pkg_deploy.STATE_DIR.as_posix()
+INSTANCE: Final = "alpha"
+LAYOUT: Final = pkg_deploy.Layout.at_host(INSTANCE, Path(DOCROOT), Path(SITE_ROOT))
+SCRIPT: Final = LAYOUT.self_path.as_posix()
+STATE: Final = LAYOUT.state_dir.as_posix()
+CODE: Final = LAYOUT.code_dir.as_posix()
+ETC: Final = LAYOUT.etc_dir.as_posix()
+# the files a deploy puts this instance's names and site folder in
+PERSONAL: Final = ("deploy/systemd/php-pkg-publisher.service", "web/sync-settings.php")
 SYSTEMCTL_LOG: Final = "/var/log/systemctl-calls"
 PORT: Final = "2222"
 
@@ -76,9 +82,9 @@ PACKAGES: Final = (
 
 # the file each target comes from, and its mode
 INSTALLED: Final = {
-    "/opt/php-pkg-publisher/publisher/__main__.py": ("publisher/__main__.py", "644"),
-    "/etc/php-pkg-publisher/products.yml": ("products.yml", "644"),
-    "/etc/systemd/system/php-pkg-publisher.service": (
+    f"{CODE}/publisher/__main__.py": ("publisher/__main__.py", "644"),
+    f"{ETC}/products.yml": ("products.yml", "644"),
+    f"/etc/systemd/system/php-pkg-publisher-{INSTANCE}.service": (
         "deploy/systemd/php-pkg-publisher.service",
         "644",
     ),
@@ -174,7 +180,8 @@ def _write_kit(kit: Path, keys: dict[str, Path]) -> None:
     """
     (kit / "systemctl").write_text(SYSTEMCTL_STUB, encoding="utf-8")
     (kit / "stub-active-units").write_text(
-        "php-pkg-publisher.path\nphp-pkg-publisher.timer\n", encoding="utf-8"
+        f"php-pkg-publisher-{INSTANCE}.path\nphp-pkg-publisher-{INSTANCE}.timer\n",
+        encoding="utf-8",
     )
     for name in ("client", "other", "server"):
         (kit / f"{name}_key").write_bytes(keys[name].with_suffix("").read_bytes())
@@ -331,7 +338,8 @@ def _by_hand(
         host.put(f"{work}/deploy/pkg_deploy.py", b"# not what the tag holds\n")
         host.ok("git", "-C", work, "update-index", "--skip-worktree", "deploy/pkg_deploy.py")
         assert host.box.run("git", "-C", work, "diff", "--quiet").code == 0  # git sees no edit
-    return host.runbook("verify-tag", {"tag": alias or release.tag}, workdir=work)
+    table = {"instance": INSTANCE, "tag": alias or release.tag}
+    return host.runbook("verify-tag", table, workdir=work)
 
 
 def _install_script_by_hand(host: Host, releases: Releases) -> None:
@@ -341,7 +349,7 @@ def _install_script_by_hand(host: Host, releases: Releases) -> None:
     done = host.box.run("gpg", "--batch", "--import", stdin=releases.openpgp_key)
     assert done.code == 0, done.output
     work = _clone(host, "unpinned", releases.openpgp.bundle)
-    signers = f"gpg.ssh.allowedSignersFile={pkg_deploy.CONFIG_DIR}/allowed_signers"
+    signers = f"gpg.ssh.allowedSignersFile={LAYOUT.config_dir}/allowed_signers"
     done = host.box.run(
         *("git", "-C", work, "-c", "gpg.format=ssh", "-c", signers),
         *("verify-tag", releases.openpgp.tag),
@@ -395,7 +403,8 @@ def _provision(host: Host, keys: dict[str, Path], releases: Releases) -> None:
     host.ok("install", "-m", "0644", "/kit/stub-active-units", "/etc/stub-active-units")
     host.ok("touch", SYSTEMCTL_LOG)
     host.ok(
-        "useradd", "--system", "--no-create-home", "-s", "/usr/sbin/nologin", "php-pkg-publisher"
+        *("useradd", "--system", "--no-create-home", "-s", "/usr/sbin/nologin"),
+        LAYOUT.publisher_user,
     )
     host.ok("useradd", "--no-create-home", "-s", "/bin/sh", "siteuser")
     # the site's file system, and the docroot as a panel leaves it: a folder that exists
@@ -406,6 +415,7 @@ def _provision(host: Host, keys: dict[str, Path], releases: Releases) -> None:
     host.ok("mkdir", DOCROOT)
     # the runbook's own commands, as written, make the lock, the deploy user and the script
     table = {
+        "instance": INSTANCE,
         "docroot": DOCROOT,
         "docroot-parent": SITE_HOME,
         "site-root": SITE_ROOT,
@@ -502,7 +512,7 @@ def test_the_publisher_user_must_be_able_to_pass_the_state_folder(
         host.ok("chmod", "0700", STATE)
         done = host.deploy(releases.first)
         assert (done.code, done.output) == (2, "refused: products-invalid\n")
-        assert host.box.run("test", "-e", "/etc/php-pkg-publisher").code == 1
+        assert host.box.run("test", "-e", ETC).code == 1
         assert host.box.run("test", "-e", f"{STATE}/manifest.json").code == 1
     finally:
         # what the runbook sets; the tests after this one need it even if an assertion failed
@@ -517,8 +527,10 @@ def test_a_signed_tag_installs_root_owned_files_behind_the_immutable_docroot(
     assert (done.code, done.output) == (0, "deployed v1.0.0\n")
     for target, (source, mode) in INSTALLED.items():
         assert host.stat(target) == f"root:root {mode}", target
-        digest = hashlib.sha256(releases.first.files[source]).hexdigest()
-        assert host.sha256(target) == digest, target
+        data = releases.first.files[source]
+        if source in PERSONAL:
+            data = LAYOUT.personalised(data)
+        assert host.sha256(target) == hashlib.sha256(data).hexdigest(), target
     assert host.immutable()
     assert sorted(host.ok("ls", "-A", DOCROOT).split()) == [
         ".htaccess",
@@ -530,11 +542,11 @@ def test_a_signed_tag_installs_root_owned_files_behind_the_immutable_docroot(
     ]
     # the running units stop before the files change and start again after
     assert host.calls() == [
-        "stop php-pkg-publisher.path",
-        "stop php-pkg-publisher.timer",
+        f"stop php-pkg-publisher-{INSTANCE}.path",
+        f"stop php-pkg-publisher-{INSTANCE}.timer",
         "daemon-reload",
-        "start php-pkg-publisher.path",
-        "start php-pkg-publisher.timer",
+        f"start php-pkg-publisher-{INSTANCE}.path",
+        f"start php-pkg-publisher-{INSTANCE}.timer",
     ]
     assert host.stat(f"{STATE}/manifest.json") == "root:root 600"
     assert host.box.run("test", "-e", f"{STATE}/pending").code == 1
@@ -559,7 +571,7 @@ def test_the_deploy_replaces_itself_and_deletes_only_what_it_dropped(
 ) -> None:
     done = host.deploy(releases.second)
     assert (done.code, done.output) == (0, "deployed v1.0.1\n")
-    probe = "/opt/php-pkg-publisher/publisher/probe.py"
+    probe = f"{CODE}/publisher/probe.py"
     assert host.stat(probe) == "root:root 644"
     new_script = hashlib.sha256(releases.second.files["deploy/pkg_deploy.py"]).hexdigest()
     assert host.sha256(SCRIPT) == new_script
@@ -599,7 +611,7 @@ def test_rollback_puts_the_last_deploy_back_and_bans_its_version(
     done = host.local("rollback")
     assert done.code == 0 and done.output.endswith("-v1.0.2\n"), done.output
     # back to the second release, with its probe file and its copy of the script
-    probe = "/opt/php-pkg-publisher/publisher/probe.py"
+    probe = f"{CODE}/publisher/probe.py"
     assert host.stat(probe) == "root:root 644"
     expected = hashlib.sha256(releases.second.files["deploy/pkg_deploy.py"]).hexdigest()
     assert host.sha256(SCRIPT) == expected
@@ -773,7 +785,7 @@ def test_a_deploy_by_hand_runs_the_commands_of_the_runbook_and_keeps_every_check
 ) -> None:
     tag = releases.byhand.tag
     work = _clone(host, "byhand", releases.byhand.bundle)
-    table = {"bundle-file": "/work/byhand.out.bundle", "tag": tag}
+    table = {"instance": INSTANCE, "bundle-file": "/work/byhand.out.bundle", "tag": tag}
     done = host.runbook("git bundle create <bundle-file> refs/tags/<tag>", table, workdir=work)
     assert done.code == 0 and done.output.endswith(f"deployed {tag}\n"), done.output
     assert f'"version": "{tag}"' in host.ok("cat", f"{STATE}/manifest.json")

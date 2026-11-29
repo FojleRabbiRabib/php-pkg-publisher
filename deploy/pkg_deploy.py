@@ -42,16 +42,24 @@ from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import BinaryIO, Final, Protocol
 
-CODE_DIR: Final = Path("/opt/php-pkg-publisher")
-ETC_DIR: Final = Path("/etc/php-pkg-publisher")
 UNITS_DIR: Final = Path("/etc/systemd/system")
-CONFIG_DIR: Final = Path("/etc/php-pkg-publisher-deploy")
-STATE_DIR: Final = Path("/var/lib/php-pkg-publisher-deploy")
-SELF_PATH: Final = Path("/usr/local/sbin/php-pkg-publisher-deploy")
+SBIN_DIR: Final = Path("/usr/local/sbin")
+
+# Every name the tracked unit files and the settings file hold starts with BASE. A deploy puts the
+# host's instance name after it everywhere (`php-pkg-publisher.service` is installed as
+# `php-pkg-publisher-NAME.service`, `/opt/php-pkg-publisher` is `/opt/php-pkg-publisher-NAME`), so
+# no instance name is in the tag and two instances on one host never share a file. The tracked
+# units name this folder as the site; a deploy puts the host's own site folder there.
+BASE: Final = "php-pkg-publisher"
+TRACKED_SITE_ROOT: Final = "/srv/pkg/site"
+# At most 14 characters, so that `php-pkg-publisher-NAME` fits the 32 of a user name (measured with
+# useradd on the host); no dash, so that one name is never the start of another.
+INSTANCE: Final = re.compile(r"[a-z][a-z0-9]{0,13}")
+# The installed script's own file name says which instance it is: sudo and the locked key name it.
+SELF_NAME: Final = re.compile(rf"{BASE}-([a-z][a-z0-9]{{0,13}})-deploy")
 
 # The principal in the allowed-signers file; a fixed word, never a person's address.
 PRINCIPAL: Final = "php-pkg-publisher-release"
-PUBLISHER_USER: Final = "php-pkg-publisher"
 
 GIT: Final = "/usr/bin/git"
 SSH_KEYGEN: Final = "/usr/bin/ssh-keygen"
@@ -71,18 +79,19 @@ COMMAND_SECONDS: Final = 120
 NUMBER: Final = r"(?:0|[1-9][0-9]*)"
 TAG: Final = re.compile(rf"v({NUMBER})\.({NUMBER})\.({NUMBER})")
 SEGMENT: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._@+-]{0,99}")
-UNIT_FILE: Final = re.compile(r"php-pkg-publisher[A-Za-z0-9@._-]*\.(service|timer|path)")
+UNIT_FILE: Final = re.compile(rf"{BASE}(?:-[A-Za-z0-9@._-]+)?\.(?:service|timer|path)")
 BACKUP_NAME: Final = re.compile(r"[0-9]{6}-v[0-9.]+")
 SETTING: Final = re.compile(r"([a-z_]+)=(/[^\s]*)")
 FILE_MODES: Final = frozenset({"100644", "100755"})
 
-# Stopped before the files change and started again after, when they were running.
-SERVICES: Final = ("php-pkg-publisher.service", "php-pkg-publisher-watch.service")
+# Stopped before the files change and started again after, when they were running; the tracked
+# names, with the instance put in by `Layout.units`.
+SERVICES: Final = (f"{BASE}.service", f"{BASE}-watch.service")
 SCHEDULES: Final = (
-    "php-pkg-publisher.path",
-    "php-pkg-publisher.timer",
-    "php-pkg-publisher-watch.timer",
-    "php-pkg-publisher-deploy-check.timer",
+    f"{BASE}.path",
+    f"{BASE}.timer",
+    f"{BASE}-watch.timer",
+    f"{BASE}-deploy-check.timer",
 )
 
 EXIT_REFUSED: Final = 2
@@ -125,21 +134,47 @@ class Refused(Exception):
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class Layout:
-    """Where everything is. The defaults are the host's; tests give folders of their own."""
+    """Where everything is, for one instance; tests give folders of their own."""
 
+    instance: str
     docroot: Path
     site_root: Path
-    code_dir: Path = CODE_DIR
-    etc_dir: Path = ETC_DIR
-    units_dir: Path = UNITS_DIR
-    config_dir: Path = CONFIG_DIR
-    state_dir: Path = STATE_DIR
-    self_path: Path = SELF_PATH
+    code_dir: Path
+    etc_dir: Path
+    units_dir: Path
+    config_dir: Path
+    state_dir: Path
+    self_path: Path
     owner: tuple[int, int] = (0, 0)
 
+    def __post_init__(self) -> None:
+        if INSTANCE.fullmatch(self.instance) is None:
+            raise Refused("config-invalid", f"{self.instance!r} is not an instance name")
+
     @classmethod
-    def load(cls, config_dir: Path = CONFIG_DIR) -> Layout:
-        """Read `deploy.conf`: the docroot and the site root, both absolute, nothing else."""
+    def at_host(cls, instance: str, docroot: Path, site_root: Path) -> Layout:
+        """The host's folders for one instance."""
+        name = f"{BASE}-{instance}"
+        return cls(
+            instance=instance,
+            docroot=docroot,
+            site_root=site_root,
+            code_dir=Path("/opt") / name,
+            etc_dir=Path("/etc") / name,
+            units_dir=UNITS_DIR,
+            config_dir=Path("/etc") / f"{name}-deploy",
+            state_dir=Path("/var/lib") / f"{name}-deploy",
+            self_path=SBIN_DIR / f"{name}-deploy",
+        )
+
+    @classmethod
+    def load(cls, instance: str) -> Layout:
+        """Read the host's `deploy.conf`: the docroot and the site root, both absolute."""
+        return cls.read(instance, Path("/etc") / f"{BASE}-{instance}-deploy")
+
+    @classmethod
+    def read(cls, instance: str, config_dir: Path) -> Layout:
+        """Read `deploy.conf` in `config_dir`: only `docroot` and `site_root`, nothing else."""
         path = config_dir / "deploy.conf"
         require_owned(config_dir, os.geteuid(), directory=True)
         require_owned(path, os.geteuid(), directory=False)
@@ -155,11 +190,52 @@ class Layout:
             values[found[1]] = found[2]
         if set(values) != {"docroot", "site_root"}:
             raise Refused("config-invalid", f"{path}: needs docroot and site_root")
-        return cls(
-            docroot=Path(values["docroot"]),
-            site_root=Path(values["site_root"]),
+        return dataclasses.replace(
+            cls.at_host(instance, Path(values["docroot"]), Path(values["site_root"])),
             config_dir=config_dir,
         )
+
+    @property
+    def identity(self) -> str:
+        """The name every unit, folder and user of this instance starts with."""
+        return f"{BASE}-{self.instance}"
+
+    @property
+    def publisher_user(self) -> str:
+        return self.identity
+
+    @property
+    def services(self) -> tuple[str, ...]:
+        return tuple(self.unit(name) for name in SERVICES)
+
+    @property
+    def schedules(self) -> tuple[str, ...]:
+        return tuple(self.unit(name) for name in SCHEDULES)
+
+    @property
+    def unit_file(self) -> re.Pattern[str]:
+        """The unit files of this instance, and no other instance's."""
+        return re.compile(
+            rf"{re.escape(self.identity)}(?:-[A-Za-z0-9@._-]+)?\.(?:service|timer|path)"
+        )
+
+    def unit(self, tracked: str) -> str:
+        """The installed name of a tracked unit name."""
+        return self.personalise(tracked)
+
+    def personalise(self, name: str) -> str:
+        return name.replace(BASE, self.identity)
+
+    def personalised(self, data: bytes) -> bytes:
+        """A tracked unit or settings file with this instance's names and site folder in it."""
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise Refused("tree-invalid", "a unit or settings file is not text") from error
+        text = text.replace(BASE, self.identity).replace(
+            TRACKED_SITE_ROOT, os.fspath(self.site_root)
+        )
+        return text.encode("utf-8")
 
     @property
     def allowed_signers(self) -> Path:
@@ -212,7 +288,7 @@ class Host(Protocol):
 
     def set_immutable(self, path: Path, *, on: bool) -> None: ...
 
-    def products_valid(self, publisher_dir: Path, products: Path) -> bool: ...
+    def products_valid(self, publisher_dir: Path, products: Path, user: str) -> bool: ...
 
 
 class SystemHost:
@@ -240,7 +316,7 @@ class SystemHost:
         if result.returncode != 0:
             raise Refused("step-failed", f"chattr {path}: {result.returncode}")
 
-    def products_valid(self, publisher_dir: Path, products: Path) -> bool:
+    def products_valid(self, publisher_dir: Path, products: Path, user: str) -> bool:
         """Load the new `products.yml` with the new loader, as the publisher user, not as root."""
         program = (
             "import pathlib, sys; sys.path.insert(0, sys.argv[1]);"
@@ -250,7 +326,7 @@ class SystemHost:
             [
                 RUNUSER,
                 "-u",
-                PUBLISHER_USER,
+                user,
                 "--",
                 PYTHON,
                 "-I",
@@ -423,6 +499,8 @@ class Rule:
     target: Path
     mode: int
     pattern: re.Pattern[str] | None = None
+    # the tracked names and the site folder are replaced by this instance's own
+    personal: bool = False
 
 
 def rules(layout: Layout) -> list[Rule]:
@@ -434,6 +512,7 @@ def rules(layout: Layout) -> list[Rule]:
             target=layout.units_dir,
             mode=0o644,
             pattern=UNIT_FILE,
+            personal=True,
         ),
         Rule(source="products.yml", target=layout.etc_dir / "products.yml", mode=0o644),
         Rule(source="web/docroot.htaccess", target=layout.docroot / ".htaccess", mode=0o644),
@@ -442,6 +521,7 @@ def rules(layout: Layout) -> list[Rule]:
             source="web/sync-settings.php",
             target=layout.docroot / "sync-settings.php",
             mode=0o644,
+            personal=True,
         ),
         Rule(source="web/sync.php", target=layout.docroot / "sync.php", mode=0o644),
         Rule(source="deploy/pkg_deploy.py", target=layout.self_path, mode=0o755),
@@ -494,7 +574,7 @@ def read_entries(signed: Signed, layout: Layout) -> list[Entry]:
                     "/" in relative or rule.pattern.fullmatch(relative) is None
                 ):
                     raise Refused("tree-invalid", f"{repo_path!r}: not a unit file")
-                target = rule.target / relative
+                target = rule.target / layout.personalise(relative)
             elif repo_path == rule.source:
                 target = rule.target
             else:
@@ -508,7 +588,8 @@ def read_entries(signed: Signed, layout: Layout) -> list[Entry]:
             blob = run([*git, "cat-file", "blob", found[repo_path][0]])
             if blob.returncode != 0 or len(blob.stdout) != size:
                 raise Refused("tree-invalid", f"{repo_path!r}: unreadable")
-            entries.append(Entry(path=target, data=blob.stdout, mode=rule.mode))
+            data = layout.personalised(blob.stdout) if rule.personal else blob.stdout
+            entries.append(Entry(path=target, data=data, mode=rule.mode))
     return entries
 
 
@@ -735,9 +816,10 @@ class Deployer:
     def _quiesce(self, stopped: list[str]) -> None:
         """Stop what could run the old code. `stopped` gets each schedule before its stop is
         asked for, so a stop that fails half-way is still resumed."""
-        for unit in (*SCHEDULES, *SERVICES):
+        schedules = self.layout.schedules
+        for unit in (*schedules, *self.layout.services):
             if self.host.unit_active(unit):
-                if unit in SCHEDULES:
+                if unit in schedules:
                     stopped.append(unit)
                 self.host.systemctl("stop", unit)
 
@@ -818,7 +900,7 @@ class Deployer:
         products.chmod(0o644)
         for folder in (work, stage, stage / "publisher"):
             folder.chmod(0o755)
-        if not self.host.products_valid(stage / "publisher", products):
+        if not self.host.products_valid(stage / "publisher", products, self.layout.publisher_user):
             raise Refused("products-invalid")
 
     def _apply(self, signed: Signed, entries: Sequence[Entry], dropped: Sequence[Path]) -> None:
@@ -867,7 +949,10 @@ class Deployer:
         layout = self.layout
         return (
             under(path, layout.code_dir / "publisher")
-            or (path.parent == layout.units_dir and UNIT_FILE.fullmatch(path.name) is not None)
+            or (
+                path.parent == layout.units_dir
+                and layout.unit_file.fullmatch(path.name) is not None
+            )
             or path
             in {
                 layout.docroot / ".htaccess",
@@ -1070,12 +1155,15 @@ def main(
             # the real host: root, a dropped connection finishes the deploy, a stop restores
             if os.geteuid() != 0:
                 raise Refused("not-root")
-            syslog.openlog("php-pkg-publisher-deploy")
+            found = SELF_NAME.fullmatch(Path(sys.argv[0]).name)
+            if found is None:
+                raise Refused("config-invalid", f"{sys.argv[0]!r} does not name an instance")
+            syslog.openlog(f"{BASE}-{found[1]}-deploy")
             os.umask(0o022)
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
             signal.signal(signal.SIGPIPE, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, lambda *_: sys.exit(EXIT_ROLLED_BACK))
-            layout = Layout.load()
+            layout = Layout.load(found[1])
         deployer = Deployer(layout, host or SystemHost(), log)
         if not arguments:
             name = deployer.deploy(read_stdin(stdin or sys.stdin.buffer))

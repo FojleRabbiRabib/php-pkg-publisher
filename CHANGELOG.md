@@ -399,6 +399,13 @@ All notable changes to this project are documented here. The format follows
   `settings-unusable`. The deploy installs and checks the file with the other web files, and the
   docroot rules answer a direct request for it with a 404. This is the first step toward running
   more than one publisher instance on a host.
+- The deploy script serves one named instance of the publisher (`ci`): the name comes from the file
+  name of the installed script, 1 to 14 lower-case letters and digits, so that the user, the
+  folders, the units and the script of each instance start with `php-pkg-publisher-<name>`, and
+  several instances can run on one host, each with its own deploy key. The tracked unit files and
+  `sync-settings.php` keep the plain names; the deploy puts the instance after them and its own
+  site folder in the service, and a unit file of another instance is never written or restored.
+  A tag deployed to one instance changes nothing of another.
 - `publisher.yml` requires a `watch:` section (`host`: the public name, `origin`: the public IP
   address of the origin). The settings loader no longer imports the signer, so the watch does not
   load the publish modules.
