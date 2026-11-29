@@ -406,6 +406,13 @@ All notable changes to this project are documented here. The format follows
   `sync-settings.php` keep the plain names; the deploy puts the instance after them and its own
   site folder in the service, and a unit file of another instance is never written or restored.
   A tag deployed to one instance changes nothing of another.
+- Release candidates `vX.Y.Z-rc.N` (`ci`): the release workflow accepts them on `main` or `develop`
+  (a final release stays on `main`), makes a GitHub pre-release from the `[Unreleased]` entries,
+  and deploys to the staging environment only. A final release deploys to staging first and to
+  production only when that passed, each in its own environment with its own ssh key. The deploy
+  script orders a candidate before its final release, and `deploy.conf` has a required `accept`
+  line (`final` or `candidate`, no default) with which a host refuses the tags it does not take,
+  whatever the workflow sent. The release notes tool and the runbook describe both kinds.
 - `publisher.yml` requires a `watch:` section (`host`: the public name, `origin`: the public IP
   address of the origin). The settings loader no longer imports the signer, so the watch does not
   load the publish modules.

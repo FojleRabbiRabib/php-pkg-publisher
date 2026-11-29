@@ -3,10 +3,13 @@
 name: Release
 
 # A pushed tag runs every CI gate, makes the GitHub Release from the changelog, then sends the tag
-# to the host. The ssh key here only carries a bundle of the tag: the host deploys it only after
-# it has checked the tag's own signature against a public key kept on the host. No signing key is
-# ever in GitHub, so nothing in this workflow can make the host run code the release key did not
-# sign.
+# to the hosts. A tag is either a final release `vX.Y.Z` (on main) or a release candidate
+# `vX.Y.Z-rc.N` (on main or develop). The staging host gets every tag; the production host gets a
+# final release only, and only after the staging deploy has passed. Each host has its own ssh key,
+# held in its own environment, and each host refuses the kind of tag it does not take. The ssh keys
+# here only carry a bundle of the tag: a host deploys it only after it has checked the tag's own
+# signature against a public key kept on that host. No signing key is ever in GitHub, so nothing in
+# this workflow can make a host run code the release key did not sign.
 on:
   push:
     tags: ["v*"]
@@ -44,31 +47,93 @@ jobs:
         run: |
           # an annotated tag is a tag object; a lightweight one points at the commit itself
           test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.type)" = tag
-          git merge-base --is-ancestor HEAD origin/main
+          if [[ "$TAG" == *-rc.* ]]; then
+            # a release candidate may come from develop, to be tried before the merge
+            git merge-base --is-ancestor HEAD origin/main || git merge-base --is-ancestor HEAD origin/develop
+          else
+            git merge-base --is-ancestor HEAD origin/main
+          fi
       - name: Create the release
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          flags=()
+          if [[ "$TAG" == *-rc.* ]]; then flags+=(--prerelease); fi
           gh release create "$TAG" --verify-tag --title "PHP Package Publisher – $TAG" \
-            --notes-file "$RUNNER_TEMP/notes.md"
+            --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
 
-  # The environment holds the three secrets and only a `v*` tag may use it (set in the repository's
-  # settings). One deploy at a time. GitHub keeps only the newest waiting run, which is harmless:
-  # the host refuses an older tag anyway.
-  deploy:
+  # Each environment holds its own three secrets and only a `v*` tag may use it (set in the
+  # repository's settings). One deploy at a time to each host. GitHub keeps only the newest waiting
+  # run of a group and cancels the one before it. For a host that is harmless: it refuses an older
+  # tag anyway. For production it is not: a cancelled staging job skips the production job that
+  # needs it, so the production host never gets that tag until the run's jobs are run again (see
+  # "Deploying a change" in the runbook).
+  deploy-staging:
     needs: release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: production
+    environment: staging
     concurrency:
-      group: deploy
+      group: deploy-staging
       cancel-in-progress: false
     permissions:
       contents: read
     steps:
       # The whole history: `git bundle` cannot make a bundle from a shallow clone.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bundle the tag
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]
+          # the checkout can leave a lightweight tag in place of the tag object: fetch the object
+          git fetch --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"
+          test "$(git cat-file -t "refs/tags/$TAG")" = tag
+          git bundle create "$RUNNER_TEMP/tag.bundle" "refs/tags/$TAG"
+          # the host checks it the same way, in an empty repository
+          git init --quiet --bare "$RUNNER_TEMP/verify.git"
+          git --git-dir="$RUNNER_TEMP/verify.git" bundle verify "$RUNNER_TEMP/tag.bundle"
+          test "$(stat -c %s "$RUNNER_TEMP/tag.bundle")" -le 67108864
+      # Whatever the host prints is public in this log, and it prints one fixed line. `-q` keeps
+      # ssh's own messages out: they name the target's host name and address, which are not secret
+      # values and so are not masked. A failed login then shows only the exit status.
+      - name: Send the bundle to the host
+        shell: bash
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_TARGET: ${{ secrets.DEPLOY_TARGET }}
+        run: |
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/deploy_key"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$RUNNER_TEMP/deploy_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          ssh -q -F /dev/null -T -i "$RUNNER_TEMP/deploy_key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=30 -o ServerAliveInterval=15 \
+            -- "$DEPLOY_TARGET" < "$RUNNER_TEMP/tag.bundle"
+
+  # The same steps, for a final release only: a release candidate skips this job (`if`), the bundle
+  # step refuses its name again, and the production host refuses it a third time.
+  deploy-production:
+    needs: [release, deploy-staging]
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -87,9 +152,6 @@ jobs:
           git init --quiet --bare "$RUNNER_TEMP/verify.git"
           git --git-dir="$RUNNER_TEMP/verify.git" bundle verify "$RUNNER_TEMP/tag.bundle"
           test "$(stat -c %s "$RUNNER_TEMP/tag.bundle")" -le 67108864
-      # Whatever the host prints is public in this log, and it prints one fixed line. `-q` keeps
-      # ssh's own messages out: they name the target's host name and address, which are not secret
-      # values and so are not masked. A failed login then shows only the exit status.
       - name: Send the bundle to the host
         shell: bash
         env:

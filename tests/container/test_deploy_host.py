@@ -47,7 +47,7 @@ SITE_HOME: Final = "/srv/www/site"
 DOCROOT: Final = f"{SITE_HOME}/public_html"
 SITE_ROOT: Final = "/srv/pkg/site"
 INSTANCE: Final = "alpha"
-LAYOUT: Final = pkg_deploy.Layout.at_host(INSTANCE, Path(DOCROOT), Path(SITE_ROOT))
+LAYOUT: Final = pkg_deploy.Layout.at_host(INSTANCE, Path(DOCROOT), Path(SITE_ROOT), "final")
 SCRIPT: Final = LAYOUT.self_path.as_posix()
 STATE: Final = LAYOUT.state_dir.as_posix()
 CODE: Final = LAYOUT.code_dir.as_posix()
@@ -110,6 +110,7 @@ class Releases:
     stranger: Release
     broken: Release
     workflow: Release
+    candidate: Release
     byhand: Release
     installer: Release
     forged: Release
@@ -153,6 +154,7 @@ def releases(keys: dict[str, Path], tmp_path_factory: pytest.TempPathFactory) ->
         stranger=release("v1.0.3", files, signer="other"),
         broken=release("v1.0.4", broken),
         workflow=release("v1.0.5", files),
+        candidate=release("v1.0.8-rc.1", files),
         byhand=release("v1.0.7", files),
         # what the runbook has the operator install by hand: not the first release's bytes, so the
         # first deploy has to replace it
@@ -416,6 +418,7 @@ def _provision(host: Host, keys: dict[str, Path], releases: Releases) -> None:
     # the runbook's own commands, as written, make the lock, the deploy user and the script
     table = {
         "instance": INSTANCE,
+        "accept": "final",
         "docroot": DOCROOT,
         "docroot-parent": SITE_HOME,
         "site-root": SITE_ROOT,
@@ -642,8 +645,9 @@ def _run_deploy_job(
     workdir: str,
     known_hosts: str,
     target: str = f"ssh://deploy@127.0.0.1:{PORT}",
+    job: str = "deploy-production",
 ) -> tuple[int, Done]:
-    """The deploy job's own scripts, read from `release.yml` and run as the runner runs them.
+    """A deploy job's own scripts, read from `release.yml` and run as the runner runs them.
 
     They run in order until one fails; the result is the number of the step that ended it (the
     count of steps when none failed) and that step's output.
@@ -658,7 +662,7 @@ def _run_deploy_job(
         "secrets.DEPLOY_KNOWN_HOSTS": known_hosts.strip(),
         "secrets.DEPLOY_TARGET": target,
     }
-    scripts = [step for step in workflow["jobs"]["deploy"]["steps"] if "run" in step]
+    scripts = [step for step in workflow["jobs"][job]["steps"] if "run" in step]
     host.ok("rm", "-rf", RUNNER_TEMP)
     host.ok("mkdir", RUNNER_TEMP)
     done = Done(0, "")
@@ -760,6 +764,29 @@ def test_a_tag_the_host_refuses_fails_the_job_and_only_the_hosts_line_reaches_th
         known_hosts=host.known_hosts,
     )
     assert (ended, done.code, done.output) == (1, 2, "refused: signature-invalid\n")
+    assert host.sha256(f"{STATE}/manifest.json") == manifest
+
+
+def test_a_release_candidate_stops_at_the_production_job_and_at_a_host_that_takes_final_tags(
+    host: Host, releases: Releases, keys: dict[str, Path]
+) -> None:
+    """Two gates, each shown alone: the production job's bundle step and the host's setting.
+
+    The production job's bundle step refuses the name before ssh. The staging job's step takes
+    it, and this host (`accept=final`) refuses it with one fixed line and changes nothing.
+    """
+    manifest = host.sha256(f"{STATE}/manifest.json")
+    tag = releases.candidate.tag
+    work = _clone(host, "candidate", releases.candidate.bundle)
+    ended, done = _run_deploy_job(
+        host, tag, keys, workdir=work, known_hosts=host.known_hosts, job="deploy-production"
+    )
+    assert ended == 0 and done.code != 0, done.output
+    assert host.box.run("test", "-e", f"{RUNNER_TEMP}/tag.bundle").code == 1
+    ended, done = _run_deploy_job(
+        host, tag, keys, workdir=work, known_hosts=host.known_hosts, job="deploy-staging"
+    )
+    assert (ended, done.code, done.output) == (1, 2, "refused: tag-invalid\n")
     assert host.sha256(f"{STATE}/manifest.json") == manifest
 
 

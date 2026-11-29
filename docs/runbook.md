@@ -274,9 +274,12 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    change"), written as the key type and the key, such as `ssh-ed25519 AAAA...`, with no comment.
    `<release-public-key>` is the public half of the key you sign release tags with, in the same
    form. Each instance has its own `<deploy-user>` and its own deploy key pair: the commands below
-   create the user and replace its `authorized_keys`, so a second instance needs a second name. The user needs `/bin/sh`: sshd runs the forced command through the shell of the user, and
-   a `nologin` shell refuses it. Its password stays locked, as `useradd` leaves it, which needs
-   `UsePAM yes` in sshd (the default on Debian and Ubuntu, and the setting this was run with:
+   create the user and replace its `authorized_keys`, so a second instance needs a second name.
+   `<accept>` is which tags this instance takes: `final` for `vX.Y.Z` only, `candidate` for those
+   and the release candidates `vX.Y.Z-rc.N` too. It has no default, and the script refuses a tag
+   of the other kind itself, whatever the workflow sent. The user needs `/bin/sh`: sshd runs the
+   forced command through the shell of the user, and a `nologin` shell refuses it. Its password
+   stays locked, as `useradd` leaves it, which needs `UsePAM yes` in sshd (the default on Debian and Ubuntu, and the setting this was run with:
    `sshd -T` prints `usepam yes`). The sudoers line is written to a temporary file and installed
    only if `visudo` accepts it, because a broken file in `/etc/sudoers.d` stops sudo for everyone.
    The key allows one thing: it runs the script, through sudo, with no arguments, and with no
@@ -298,7 +301,7 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    rm "$sudoers"
    install -d -m 0755 /etc/php-pkg-publisher-<instance>-deploy
    install -m 0644 /dev/null /etc/php-pkg-publisher-<instance>-deploy/deploy.conf
-   printf 'docroot=<docroot>\nsite_root=<site-root>\n' > /etc/php-pkg-publisher-<instance>-deploy/deploy.conf
+   printf 'docroot=<docroot>\nsite_root=<site-root>\naccept=<accept>\n' > /etc/php-pkg-publisher-<instance>-deploy/deploy.conf
    install -m 0644 /dev/null /etc/php-pkg-publisher-<instance>-deploy/allowed_signers
    printf 'php-pkg-publisher-release namespaces="git" <release-public-key>\n' \
      > /etc/php-pkg-publisher-<instance>-deploy/allowed_signers
@@ -571,7 +574,20 @@ Actions secrets); without them the failed run is the notice.
 
 ## Releasing
 
-A release is a signed tag on `main`:
+A release is a signed tag `vX.Y.Z` on `main`. Before it, a release candidate `vX.Y.Z-rc.N` (`N`
+from 1, no leading zero; `rc.2` follows `rc.1`) tries the change on the staging host: it may be
+tagged on `main` or on `develop`, takes its notes from `## [Unreleased]` (which must have entries),
+becomes a GitHub pre-release, and is deployed to the staging host only. To cut one, skip step 1,
+make step 2 print the notes with `v<version>-rc.1`, and tag the commit with the name in both
+places (signed as in step 3):
+
+```sh
+git tag -s v<version>-rc.1 -m "Release v<version>-rc.1"
+git push origin v<version>-rc.1
+```
+
+A release candidate sorts before its own final release, so the final release of the same number
+can follow it, and a candidate is refused once its final release is installed.
 
 1. In `CHANGELOG.md`, move the entries of `## [Unreleased]` under a new
    `## [<version>] - YYYY-MM-DD` heading, and merge that change to `main`.
@@ -591,25 +607,36 @@ A release is a signed tag on `main`:
    ```
 
 The `Release` workflow starts on the pushed tag, runs every CI gate, and then makes the GitHub
-Release titled `PHP Package Publisher – v<version>` with those notes. It makes no release when
-the tag is not `vX.Y.Z` (no leading zeros), is not an annotated tag, is not on `main`, when the
-changelog has no dated section for it, or when `[Unreleased]` still has entries. After the
-release, its `deploy` job sends the tag to the host. The workflow does not check the tag's
-signature: the host does that before it uses a tag, as described below. Do the GitHub setup of
-"Deploying a change" before the first tag: until then, a tag makes the release and the deploy job
-fails.
+Release titled `PHP Package Publisher – v<version>` with those notes; a release candidate is made
+as a pre-release. It makes no release when the tag is not `vX.Y.Z` or `vX.Y.Z-rc.N` (no leading
+zeros), is not an annotated tag, or is not on `main` (a release candidate may be on `develop`
+instead). For a final release it also makes none when the changelog has no dated section for it
+or when `[Unreleased]` still has entries; for a release candidate, when `[Unreleased]` has no
+entries. After the
+release, its `deploy-staging` job sends the tag to the staging host and, for a final release only
+and only once that has passed, its `deploy-production` job sends it to the production host. The
+workflow does not check the tag's signature: each host does that before it uses a tag, as
+described below. Do the GitHub setup of "Deploying a change" before the first tag: until then, a
+tag makes the release and the deploy jobs fail.
 
 ## Deploying a change
 
 A pushed tag deploys itself, and the host never pulls. After the `Release` workflow has made the
-release, its `deploy` job sends a `git bundle` of the tag over ssh to the host, to the locked key
-of step 7 of "Setting up the host". The host does not trust the job. The script accepts a bundle
-only when it holds exactly one ref, an annotated tag named `vX.Y.Z` whose signed name is the same,
-signed by the key in `allowed_signers`, and the version is not older than the last deploy and was
-not rolled back. Only then does it read the known files from the signed commit, load the new
-`products.yml` as the publisher user, stop the units, replace each file by a rename, replace
-itself last, and start the units again. Whatever fails after the first file changed puts the
-backup back. The signing key never leaves you: what GitHub holds can only carry bundles.
+release, its deploy jobs send a `git bundle` of the tag over ssh to a host, to the locked key
+of step 7 of "Setting up the host". A host does not trust the job. The script accepts a bundle
+only when it holds exactly one ref, an annotated tag named `vX.Y.Z` (or `vX.Y.Z-rc.N`, on a host
+whose `accept` is `candidate`) whose signed name is the same, signed by the key in
+`allowed_signers`, and the version is not older than the last deploy and was not rolled back.
+Only then does it read the known files from the signed commit, load the new `products.yml` as
+the publisher user, stop the units, replace each file by a rename, replace itself last, and
+start the units again. Whatever fails after the first file changed puts the backup back. The
+signing key never leaves you: what GitHub holds can only carry bundles.
+
+The production job runs only after the staging job has passed. If a newer tag is pushed while a
+final release waits for its staging job, GitHub cancels the waiting one, and its production job
+is skipped: production does not get that tag. The run's page then shows both jobs as not run.
+Run the jobs of that release's run again (the page's "Re-run all jobs", or `gh run rerun <id>`),
+or let the next final release carry the change.
 
 ### Before the first tag
 
@@ -622,11 +649,14 @@ backup back. The signing key never leaves you: what GitHub holds can only carry 
 
    Delete the file once the secret is saved.
 
-2. In the repository's settings, create the environment `production` and limit its deployment
-   tags to `v*`. Do this first: GitHub creates an environment that a workflow names but that does
-   not exist yet, with no rule at all.
+2. In the repository's settings, create the environments `staging` and `production` and limit the
+   deployment tags of each to `v*`. Do this first: GitHub creates an environment that a workflow
+   names but that does not exist yet, with no rule at all. The host of `staging` has `accept` set
+   to `candidate` and the host of `production` has `final`: the workflow already keeps release
+   candidates out of production, and the host refuses them as well.
 
-3. Add three secrets to that environment (not to the repository):
+3. Add three secrets to each environment (not to the repository), with that host's own values and
+   its own key pair of step 1:
 
    | Secret | Content |
    |---|---|
@@ -667,16 +697,16 @@ first row is a failed job:
 |---|---|
 | `bundle-invalid` | Not a bundle, one that does not verify, or one that cannot be fetched. |
 | `bundle-size` | Over 64 MiB. |
-| `config-invalid` | `deploy.conf` or `allowed_signers` is missing, not root's, writable by others, or malformed. |
+| `config-invalid` | `deploy.conf` (it needs `docroot`, `site_root` and `accept`) or `allowed_signers` is missing, not root's, writable by others, or malformed, or the script's file name names no instance. |
 | `host-busy` | A deploy, a rollback or a command is running. Run the job again. |
 | `not-root` | The script was not started as root. |
 | `products-invalid` | The new `products.yml` does not load, or the publisher user cannot read the new code (the state folder must be `0711`). |
-| `ref-invalid` | The bundle does not hold exactly one `refs/tags/vX.Y.Z`. |
+| `ref-invalid` | The bundle does not hold exactly one `refs/tags/vX.Y.Z` or `refs/tags/vX.Y.Z-rc.N`. |
 | `rolled-back` | As above. |
 | `signature-invalid` | The tag is unsigned or not signed by the key in `allowed_signers`. |
 | `state-invalid` | The state folder, the manifest, a backup or the marker is wrong, or an earlier deploy did not finish. |
 | `step-failed` | A command failed, such as `git`, or an unexpected error. |
-| `tag-invalid` | A lightweight tag, a signed name that differs from the ref, or a name that is not `vX.Y.Z`. |
+| `tag-invalid` | A lightweight tag, a signed name that differs from the ref, a name that is not `vX.Y.Z` or `vX.Y.Z-rc.N`, or a release candidate sent to a host whose `accept` is `final`. |
 | `target-invalid` | A file the deploy would replace is not a regular file. |
 | `tree-invalid` | The commit holds a link, a missing required file, a stray unit file, or a file over the size limits. |
 | `usage` | A wrong local command, or a rollback with no backup. |

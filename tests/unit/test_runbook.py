@@ -148,7 +148,7 @@ def test_the_host_setup_section_names_what_the_code_the_receiver_and_setup_use()
     assert "ln -s <site-root>/current/rpm <docroot>/rpm" in TEXT
     # nothing from the checkout is copied by hand but the script: the first deploy installs the
     # rest, and what it installs is what the section says it installs
-    layout = Layout.at_host("alpha", Path("/docroot"), Path("/site"))
+    layout = Layout.at_host("alpha", Path("/docroot"), Path("/site"), "final")
     assert {rule.source for rule in rules(layout)} == {
         "publisher/",
         "deploy/systemd/",
@@ -216,7 +216,7 @@ def test_the_host_setup_section_gives_every_file_the_owner_and_mode_it_needs() -
     # the secrets are the files the publisher reads only when they are 0600 and its own
     assert "`github.token`, `telegram.conf` | `<publisher-user>`, `0600`" in TEXT
     # the deploy writes the files it installs with these owners and modes, root's and closed
-    layout = Layout.at_host("alpha", Path("/docroot"), Path("/site"))
+    layout = Layout.at_host("alpha", Path("/docroot"), Path("/site"), "final")
     assert layout.owner == (0, 0)
     modes = {rule.source: rule.mode for rule in rules(layout)}
     assert modes["products.yml"] == 0o644
@@ -470,6 +470,7 @@ def test_the_rotation_section_names_the_key_drill_that_exists() -> None:
 
 def test_the_notes_hold_only_placeholders_no_fingerprint_and_no_address() -> None:
     allowed = {
+        "<accept>",
         "<instance>",
         "<publisher-user>",
         "<web-group>",
@@ -562,7 +563,7 @@ def test_the_deploy_commands_on_the_host_are_the_ones_the_script_takes() -> None
 
 def test_the_deploy_setup_names_the_paths_the_script_and_the_unit_use() -> None:
     # the script's own paths for an instance named `alpha`, as the runbook writes them
-    layout = Layout.at_host("alpha", Path("/docroot"), Path("/site"))
+    layout = Layout.at_host("alpha", Path("/docroot"), Path("/site"), "final")
 
     def written(path: Path) -> str:
         return path.as_posix().replace("-alpha", "-<instance>")
@@ -600,15 +601,19 @@ def test_the_deploy_examples_load_and_verify_a_tag_once_the_placeholders_are_fil
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     config_dir.chmod(0o755)
-    (settings,) = re.findall(r"printf '(docroot=<docroot>\\nsite_root=<site-root>\\n)'", TEXT)
+    (settings,) = re.findall(
+        r"printf '(docroot=<docroot>\\nsite_root=<site-root>\\naccept=<accept>\\n)'", TEXT
+    )
     filled = settings.replace("<docroot>", "/srv/www/site/public_html")
-    filled = filled.replace("<site-root>", "/srv/pkg/site").replace("\\n", "\n")
+    filled = filled.replace("<site-root>", "/srv/pkg/site").replace("<accept>", "candidate")
+    filled = filled.replace("\\n", "\n")
     conf = config_dir / "deploy.conf"
     conf.write_text(filled, encoding="utf-8")
     conf.chmod(0o644)
     layout = Layout.read("alpha", config_dir)
     assert layout.docroot == Path("/srv/www/site/public_html")
     assert layout.site_root == Path("/srv/pkg/site")
+    assert layout.accept == "candidate"
     # the signer line, filled with a throwaway key, accepts a tag signed by that key
     (signers,) = re.findall(
         r"printf '(php-pkg-publisher-release namespaces=\"git\" <release-public-key>)\\n'", TEXT
@@ -629,8 +634,15 @@ def test_the_deploy_examples_load_and_verify_a_tag_once_the_placeholders_are_fil
 
 def test_the_deploy_github_setup_names_what_the_workflow_uses() -> None:
     workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    assert "environment: production" in workflow
-    assert "create the environment `production` and limit its deployment tags to `v*`" in FLAT
+    for environment in ("staging", "production"):
+        assert f"environment: {environment}" in workflow
+        assert f"`{environment}`" in DEPLOY
+    assert "create the environments `staging` and `production` and limit the deployment" in FLAT
+    assert "tags of each to `v*`" in FLAT
+    # the tags the deploy jobs and the host take are the ones the Releasing section names
+    assert "`vX.Y.Z-rc.N`" in TEXT
+    assert "its `deploy-staging` job sends the tag to the staging host" in FLAT
+    assert "its `deploy-production` job sends it to the production host" in FLAT
     assert 'tags: ["v*"]' in workflow
     for name in ("DEPLOY_SSH_KEY", "DEPLOY_KNOWN_HOSTS", "DEPLOY_TARGET"):
         assert f"| `{name}` |" in DEPLOY, name

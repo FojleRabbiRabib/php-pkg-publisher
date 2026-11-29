@@ -77,11 +77,15 @@ KEEP_BACKUPS: Final = 5
 COMMAND_SECONDS: Final = 120
 
 NUMBER: Final = r"(?:0|[1-9][0-9]*)"
-TAG: Final = re.compile(rf"v({NUMBER})\.({NUMBER})\.({NUMBER})")
+# `vX.Y.Z`, or the release candidate `vX.Y.Z-rc.N` (N from 1, no leading zero) that sorts before it
+TAG: Final = re.compile(rf"v({NUMBER})\.({NUMBER})\.({NUMBER})(?:-rc\.([1-9][0-9]*))?")
+Version = tuple[int, int, int, int, int]
 SEGMENT: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._@+-]{0,99}")
 UNIT_FILE: Final = re.compile(rf"{BASE}(?:-[A-Za-z0-9@._-]+)?\.(?:service|timer|path)")
-BACKUP_NAME: Final = re.compile(r"[0-9]{6}-v[0-9.]+")
-SETTING: Final = re.compile(r"([a-z_]+)=(/[^\s]*)")
+BACKUP_NAME: Final = re.compile(r"[0-9]{6}-v[0-9.]+(?:-rc\.[0-9]+)?")
+SETTING: Final = re.compile(r"([a-z_]+)=(\S+)")
+# which tags this host takes: `final` only `vX.Y.Z`, `candidate` also `vX.Y.Z-rc.N`
+ACCEPT: Final = frozenset({"final", "candidate"})
 FILE_MODES: Final = frozenset({"100644", "100755"})
 
 # Stopped before the files change and started again after, when they were running; the tracked
@@ -145,20 +149,24 @@ class Layout:
     config_dir: Path
     state_dir: Path
     self_path: Path
+    accept: str
     owner: tuple[int, int] = (0, 0)
 
     def __post_init__(self) -> None:
         if INSTANCE.fullmatch(self.instance) is None:
             raise Refused("config-invalid", f"{self.instance!r} is not an instance name")
+        if self.accept not in ACCEPT:
+            raise Refused("config-invalid", f"{self.accept!r} is not final or candidate")
 
     @classmethod
-    def at_host(cls, instance: str, docroot: Path, site_root: Path) -> Layout:
+    def at_host(cls, instance: str, docroot: Path, site_root: Path, accept: str) -> Layout:
         """The host's folders for one instance."""
         name = f"{BASE}-{instance}"
         return cls(
             instance=instance,
             docroot=docroot,
             site_root=site_root,
+            accept=accept,
             code_dir=Path("/opt") / name,
             etc_dir=Path("/etc") / name,
             units_dir=UNITS_DIR,
@@ -169,29 +177,39 @@ class Layout:
 
     @classmethod
     def load(cls, instance: str) -> Layout:
-        """Read the host's `deploy.conf`: the docroot and the site root, both absolute."""
+        """Read the host's `deploy.conf`: the docroot, the site root and which tags it takes."""
         return cls.read(instance, Path("/etc") / f"{BASE}-{instance}-deploy")
 
     @classmethod
     def read(cls, instance: str, config_dir: Path) -> Layout:
-        """Read `deploy.conf` in `config_dir`: only `docroot` and `site_root`, nothing else."""
+        """Read `deploy.conf` in `config_dir`: `docroot`, `site_root` and `accept`, nothing else."""
         path = config_dir / "deploy.conf"
         require_owned(config_dir, os.geteuid(), directory=True)
         require_owned(path, os.geteuid(), directory=False)
+        names = {"docroot", "site_root", "accept"}
         values: dict[str, str] = {}
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if not line.strip() or line.startswith("#"):
                 continue
             found = SETTING.fullmatch(line)
-            if found is None or found[1] not in {"docroot", "site_root"} or found[1] in values:
+            if found is None or found[1] not in names or found[1] in values:
                 raise Refused("config-invalid", f"{path}:{number}: not a valid setting")
-            if os.path.normpath(found[2]) != found[2] or found[2] == "/":
+            if found[1] == "accept":
+                if found[2] not in ACCEPT:
+                    raise Refused("config-invalid", f"{path}:{number}: not final or candidate")
+            elif (
+                not found[2].startswith("/")
+                or os.path.normpath(found[2]) != found[2]
+                or found[2] == "/"
+            ):
                 raise Refused("config-invalid", f"{path}:{number}: not a normal absolute path")
             values[found[1]] = found[2]
-        if set(values) != {"docroot", "site_root"}:
-            raise Refused("config-invalid", f"{path}: needs docroot and site_root")
+        if set(values) != names:
+            raise Refused("config-invalid", f"{path}: needs docroot, site_root and accept")
         return dataclasses.replace(
-            cls.at_host(instance, Path(values["docroot"]), Path(values["site_root"])),
+            cls.at_host(
+                instance, Path(values["docroot"]), Path(values["site_root"]), values["accept"]
+            ),
             config_dir=config_dir,
         )
 
@@ -410,16 +428,24 @@ class Entry:
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class Signed:
     name: str
-    version: tuple[int, int, int]
+    version: Version
     commit: str
     repository: Path
 
 
-def parse_version(name: str) -> tuple[int, int, int]:
+def parse_version(name: str) -> Version:
+    """The number to compare: a release candidate sorts before its own final release."""
     found = TAG.fullmatch(name)
     if found is None:
-        raise Refused("tag-invalid", f"{name!r} is not vX.Y.Z")
-    return (int(found[1]), int(found[2]), int(found[3]))
+        raise Refused("tag-invalid", f"{name!r} is not vX.Y.Z or vX.Y.Z-rc.N")
+    candidate = found[4] is not None
+    return (
+        int(found[1]),
+        int(found[2]),
+        int(found[3]),
+        0 if candidate else 1,
+        int(found[4]) if candidate else 0,
+    )
 
 
 def verify_bundle(bundle: bytes, work: Path, layout: Layout) -> Signed:
@@ -443,6 +469,8 @@ def verify_bundle(bundle: bytes, work: Path, layout: Layout) -> Signed:
     if name == reference or TAG.fullmatch(name) is None:
         raise Refused("ref-invalid", f"{reference!r} is not a version tag")
     version = parse_version(name)
+    if version[3] == 0 and layout.accept != "candidate":
+        raise Refused("tag-invalid", f"{name}: a release candidate, and this host takes final tags")
     refspec = f"+{reference}:{reference}"
     fetched = run(
         [*git, "-c", "fetch.fsckObjects=true", "fetch", "--quiet", os.fspath(path), refspec]
@@ -651,7 +679,7 @@ class Deployer:
                 raise Refused("host-busy") from error
             yield
 
-    def _installed(self) -> tuple[tuple[int, int, int] | None, dict[str, dict[str, object]]]:
+    def _installed(self) -> tuple[Version | None, dict[str, dict[str, object]]]:
         """The version and the files of the last deploy, or nothing before the first."""
         try:
             loaded = json.loads(self.layout.manifest.read_text(encoding="utf-8"))

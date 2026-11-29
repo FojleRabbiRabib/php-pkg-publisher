@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import os
@@ -103,6 +104,7 @@ def site(tmp_path: Path, keys: dict[str, Path]) -> Site:
     docroot = tmp_path / "home" / "docroot"
     layout = Layout(
         instance="alpha",
+        accept="final",
         docroot=docroot,
         site_root=tmp_path / "srv",
         code_dir=tmp_path / "opt",
@@ -216,7 +218,7 @@ def test_a_unit_file_that_would_land_in_another_instances_names_is_refused_when_
 )
 def test_an_instance_name_that_does_not_fit_a_user_name_is_refused(name: str) -> None:
     with pytest.raises(Refused, match="config-invalid"):
-        Layout.at_host(name, Path("/a"), Path("/b"))
+        Layout.at_host(name, Path("/a"), Path("/b"), "final")
 
 
 @pytest.mark.parametrize(
@@ -240,8 +242,85 @@ def test_root_running_a_script_whose_name_names_no_instance_is_refused(
     assert "does not name an instance" in "".join(logged)
 
 
+def test_a_release_candidate_sorts_before_its_final_release_and_after_the_one_before() -> None:
+    order = [
+        "v1.1.0",
+        "v1.2.0-rc.1",
+        "v1.2.0-rc.2",
+        "v1.2.0-rc.10",
+        "v1.2.0",
+        "v1.2.1-rc.1",
+        "v1.2.1",
+        "v2.0.0-rc.1",
+    ]
+    versions = [pkg_deploy.parse_version(name) for name in order]
+    assert versions == sorted(versions)
+    assert len(set(versions)) == len(order)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("v1.2.0-rc.0", "v1.2.0-rc.01", "v1.2.0-rc", "v1.2.0-rc.", "v1.2.0-beta.1"),
+        *("v1.2.0-rc.1-x", "v1.2.0-RC.1", "v1.2.0+rc.1", "v01.2.0-rc.1", "1.2.0-rc.1"),
+        "v1.2.0-rc.1\n",
+    ],
+)
+def test_a_name_that_is_not_a_release_or_a_release_candidate_is_not_a_version(name: str) -> None:
+    with pytest.raises(Refused, match="tag-invalid"):
+        pkg_deploy.parse_version(name)
+
+
+def test_a_host_that_takes_candidates_installs_one_and_then_the_final_release(
+    site: Site, keys: dict[str, Path], tmp_path: Path
+) -> None:
+    candidates = dataclasses.replace(site.layout, accept="candidate")
+    deployer = Deployer(candidates, site.host, site.log.append)
+    assert deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.0-rc.1")) == "v1.0.0-rc.1"
+    assert deployer.deploy(signed_bundle(tmp_path, keys, _second(TREE), "v1.0.0-rc.2")) == (
+        "v1.0.0-rc.2"
+    )
+    assert deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.0")) == "v1.0.0"
+    # a candidate of a release that is already installed is older than it
+    with pytest.raises(Refused, match="version-older"):
+        deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.0-rc.3"))
+    assert deployer.check() == []
+
+
+def test_a_host_that_takes_final_tags_refuses_a_candidate_and_changes_nothing(
+    site: Site, keys: dict[str, Path], tmp_path: Path
+) -> None:
+    assert site.layout.accept == "final"
+    site.host.calls.clear()
+    with pytest.raises(Refused, match="tag-invalid") as caught:
+        site.deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.0-rc.1"))
+    assert "takes final tags" in caught.value.detail
+    assert site.host.calls == []
+    assert not site.layout.manifest.exists()
+    site.deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.0"))
+    # once a final release is installed, its own candidate is refused for the host's kind first
+    with pytest.raises(Refused, match="tag-invalid"):
+        site.deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.1-rc.1"))
+
+
+def test_rollback_of_a_candidate_names_its_backup_and_bans_the_candidate(
+    site: Site, keys: dict[str, Path], tmp_path: Path
+) -> None:
+    candidates = dataclasses.replace(site.layout, accept="candidate")
+    deployer = Deployer(candidates, site.host, site.log.append)
+    bundle = signed_bundle(tmp_path, keys, TREE, "v1.0.0-rc.1")
+    deployer.deploy(bundle)
+    assert pkg_deploy.BACKUP_NAME.fullmatch("000001-v1.0.0-rc.1")
+    assert deployer.rollback() == "000001-v1.0.0-rc.1"
+    assert json.loads(candidates.denied.read_text(encoding="utf-8")) == ["v1.0.0-rc.1"]
+    with pytest.raises(Refused, match="version-denied"):
+        deployer.deploy(bundle)
+    deployer.allow("v1.0.0-rc.1")
+    assert deployer.deploy(bundle) == "v1.0.0-rc.1"
+
+
 def test_the_longest_instance_name_makes_a_user_name_of_32_characters() -> None:
-    layout = Layout.at_host("a" * 14, Path("/a"), Path("/b"))
+    layout = Layout.at_host("a" * 14, Path("/a"), Path("/b"), "final")
     assert len(layout.publisher_user) == 32
 
 
@@ -742,10 +821,14 @@ def test_the_settings_file_is_strict(tmp_path: Path) -> None:
     config.mkdir()
     config.chmod(0o755)
     path = config / "deploy.conf"
-    path.write_text("# a comment\ndocroot=/a/b\nsite_root=/c\n", encoding="utf-8")
+    path.write_text("# a comment\ndocroot=/a/b\nsite_root=/c\naccept=candidate\n", encoding="utf-8")
     path.chmod(0o644)
     loaded = Layout.read("alpha", config)
-    assert (loaded.docroot, loaded.site_root) == (Path("/a/b"), Path("/c"))
+    assert (loaded.docroot, loaded.site_root, loaded.accept) == (
+        Path("/a/b"),
+        Path("/c"),
+        "candidate",
+    )
     assert (loaded.code_dir, loaded.state_dir, loaded.config_dir) == (
         Path("/opt/php-pkg-publisher-alpha"),
         Path("/var/lib/php-pkg-publisher-alpha-deploy"),
@@ -753,17 +836,24 @@ def test_the_settings_file_is_strict(tmp_path: Path) -> None:
     )
     for text in (
         "docroot=/a/b\n",
-        "docroot=/a/b\nsite_root=/c\nextra=/d\n",
-        "docroot=/a/b\ndocroot=/a/c\nsite_root=/c\n",
-        "docroot=a/b\nsite_root=/c\n",
-        "docroot=/a/../b\nsite_root=/c\n",
-        "docroot=/a/b/\nsite_root=/c\n",
-        "docroot=/\nsite_root=/c\n",
+        # no `accept` line: there is no default
+        "docroot=/a/b\nsite_root=/c\n",
+        "docroot=/a/b\nsite_root=/c\naccept=any\n",
+        "docroot=/a/b\nsite_root=/c\naccept=\n",
+        "docroot=/a/b\nsite_root=/c\naccept=final\naccept=final\n",
+        "docroot=/a/b\nsite_root=/c\naccept=/final\n",
+        "docroot=/a/b\nsite_root=/c\naccept=final\nextra=/d\n",
+        "docroot=/a/b\ndocroot=/a/c\nsite_root=/c\naccept=final\n",
+        "docroot=a/b\nsite_root=/c\naccept=final\n",
+        "docroot=/a/../b\nsite_root=/c\naccept=final\n",
+        "docroot=/a/b/\nsite_root=/c\naccept=final\n",
+        "docroot=/\nsite_root=/c\naccept=final\n",
+        "docroot=final\nsite_root=/c\naccept=final\n",
     ):
         path.write_text(text, encoding="utf-8")
         with pytest.raises(Refused, match="config-invalid"):
             Layout.read("alpha", config)
-    path.write_text("docroot=/a/b\nsite_root=/c\n", encoding="utf-8")
+    path.write_text("docroot=/a/b\nsite_root=/c\naccept=final\n", encoding="utf-8")
     path.chmod(0o666)
     with pytest.raises(Refused, match="config-invalid"):
         Layout.read("alpha", config)
