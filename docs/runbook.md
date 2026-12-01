@@ -268,6 +268,26 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
 
    The two links are made once: on a repeat, leave out the `ln` lines.
 
+   The web server must follow these links out of the site's own folder. A server that confines each
+   site to its folder (OpenLiteSpeed's `restrained`, on by default in some control panels) answers 403 for
+   a target outside `<docroot-parent>`, and its log says "beyond restrained VHOST root". Either
+   switch the confinement off for this site alone, or keep `<site-root>` inside `<docroot-parent>`.
+   With it off, a link planted in a served folder could lead anywhere the web user can read, so the
+   two locks above, the root-owned `<site-root>` parent and the checks after step 8 are what keep
+   it safe: never give the site user write access to `<docroot>` or `<site-root>`, and run those
+   checks after each change to the web server or the panel.
+
+   A site that is not yet public (a staging site) can ask for a login on `/apt`, `/rpm` and
+   `/keyring`, and nowhere else: `/hooks/sync` must stay open, because GitHub cannot log in and the
+   receiver checks the signature of every delivery itself. Use the web server's own basic
+   authentication, with a login name made for it (never the name of a system account) and a long
+   random password that is used nowhere else. Two traps: the rule is tied to the links, so
+   reload the web server after the first publish and after any change to its configuration, and
+   a directory with no index answers 404 before the login is asked for. Check with real files: a
+   request with no login and one with a wrong password both answer 401, the right one answers 200,
+   and the answers stay the same after a new generation is published. The redirects under `/pool`
+   are not protected: they point at assets that GitHub serves in public anyway.
+
 7. Set up the deploy: the user the release workflow logs in as, its locked key, the one sudo line,
    the files the script reads, and the script itself, which is the only file you copy by hand.
    `<deploy-public-key>` is the public half of a new key pair made for this alone (see "Deploying a
