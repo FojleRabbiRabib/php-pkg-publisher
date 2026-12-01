@@ -390,6 +390,12 @@ All notable changes to this project are documented here. The format follows
   already tell a client to compare against, with the placeholder the pin file and the guide
   hold until the repository is live. A test requires the pin file, the README and both places in
   the install guide to hold one value, so going live changes all four in one commit.
+- A guide for product repositories (`docs`): `docs/product-repos.md` says what a product must
+  publish to be admitted: its entry in `products.yml`, the tag form, release immutability, the
+  release workflow, the exact package names and the fields inside them, the order of the rpm
+  signature, `SHA256SUMS` and the cosign bundles, the webhook and what happens to a refused tag.
+  It also says that no host admits a product pre-release today. A test ties every name, limit and
+  rule in it to the code.
 
 ### Changed
 
@@ -442,6 +448,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The runbook's check of the webhook secret counted a line ending at the end, so a 15-character
+  secret written with a newline passed it while the receiver, which drops that line ending,
+  refused every delivery with a server error. The check now counts the secret as the receiver
+  does, and a test ties the two together. The security notes and the runbook also name both deploy
+  jobs, the release candidates a candidate host takes, the `ref-invalid` refusal, and a release
+  key rotation on every host.
 - A refused configuration (a malformed `products.yml` or `exclude.yml`, or the empty list above)
   made the run raise, so its nudge was put back and the path unit started the service again until
   the start limit. It is now one urgent alert and exit 1, and the nudge stays consumed.

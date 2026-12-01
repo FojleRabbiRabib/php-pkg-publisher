@@ -127,7 +127,8 @@ and others (mode `0600`).
   refused: the master key stays offline. The subkey has no passphrase.
 - **The rpm key** (`rpm_key`) is the public key the publisher checks every rpm against.
 - **The webhook secret** is read by the receiver only, from
-  `/etc/php-pkg-publisher-<instance>-webhook/secret`: at least 16 bytes, readable by the web server's user
+  `/etc/php-pkg-publisher-<instance>-webhook/secret`: at least 16 bytes, not counting a line
+  ending at the end, readable by the web server's user
   and no one else. The same value is the secret of the GitHub webhook. Without it every delivery
   fails with a server error.
 
@@ -187,12 +188,12 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    ```
 
 4. Store the webhook secret where the receiver reads it. The folder lets the web server's group in
-   and no one else; the secret must hold at least 16 bytes:
+   and no one else; the secret must hold at least 16 bytes, not counting a line ending at the end:
 
    ```sh
    install -d -m 0750 -o root -g <web-group> /etc/php-pkg-publisher-<instance>-webhook
    install -m 0640 -o root -g <web-group> <webhook-secret-file> /etc/php-pkg-publisher-<instance>-webhook/secret
-   test "$(wc -c < /etc/php-pkg-publisher-<instance>-webhook/secret)" -ge 16
+   test "$(tr -d '\r\n' < /etc/php-pkg-publisher-<instance>-webhook/secret | wc -c)" -ge 16
    ```
 
 5. Import the signing subkey. The signer needs a subkey with no passphrase, so remove the
@@ -726,7 +727,7 @@ first row is a failed job:
 | `signature-invalid` | The tag is unsigned or not signed by the key in `allowed_signers`. |
 | `state-invalid` | The state folder, the manifest, a backup or the marker is wrong, or an earlier deploy did not finish. |
 | `step-failed` | A command failed, such as `git`, or an unexpected error. |
-| `tag-invalid` | A lightweight tag, a signed name that differs from the ref, a name that is not `vX.Y.Z` or `vX.Y.Z-rc.N`, or a release candidate sent to a host whose `accept` is `final`. |
+| `tag-invalid` | A lightweight tag, a signed name that differs from the ref, or a release candidate sent to a host whose `accept` is `final`. |
 | `target-invalid` | A file the deploy would replace is not a regular file. |
 | `tree-invalid` | The commit holds a link, a missing required file, a stray unit file, or a file over the size limits. |
 | `usage` | A wrong local command, or a rollback with no backup. |

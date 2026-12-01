@@ -124,7 +124,9 @@ def test_the_host_setup_section_names_what_the_code_the_receiver_and_setup_use()
     (minimum,) = re.findall(r"const MIN_SECRET_BYTES = (\d+);", receiver)
     assert f"-o root -g <web-group> {posixpath.dirname(secret)}\n" in TEXT
     assert f"-g <web-group> <webhook-secret-file> {secret}\n" in TEXT
-    assert f'"$(wc -c < {secret})" -ge {minimum}' in TEXT
+    # the receiver drops a trailing line ending before it counts, so the check must too
+    assert 'rtrim($raw, "\\r\\n")' in receiver
+    assert f"\"$(tr -d '\\r\\n' < {secret} | wc -c)\" -ge {minimum}" in TEXT
     (nudge,) = re.findall(r"'nudge_dir' => '([^']+)'", named(settings))
     assert f"-g <web-group> {nudge}\n" in TEXT
     service = named((UNITS / "php-pkg-publisher.service").read_text(encoding="utf-8"))
