@@ -9,6 +9,9 @@
  * It holds no publish privileges: a valid delivery only touches the nudge file, which a systemd
  * path unit turns into one publisher run. Every answer has a fixed status and an empty body.
  *
+ * Its two paths come from `sync-settings.php` beside it; a missing or unusable file is a 500 before
+ * any rule below.
+ *
  * Rules, in order: POST only (405); per-address throttle (429); Content-Length present and at
  * most 1 MiB (413); X-Hub-Signature-256 over the raw body (401); ping and non-release events (200);
  * a repeated delivery GUID (200, no second nudge, counted for the status view); then the nudge
@@ -24,8 +27,8 @@ use Closure;
 // The file declares symbols and, last, serves the request; the test harness defines the constant
 // to load the declarations only.
 
-const NUDGE_DIR = '/var/lib/php-pkg-publisher/nudge';
-const SECRET_FILE = '/etc/php-pkg-publisher-webhook/secret';
+const SETTINGS_FILE = 'sync-settings.php';
+const MAX_PATH_BYTES = 200;
 const BODY_LIMIT = 1048576;
 const THROTTLE_LIMIT = 20;
 const THROTTLE_WINDOW = 60;
@@ -375,6 +378,52 @@ function guarded(Closure $handle, Closure $report): int
     }
 }
 
+/**
+ * The receiver's two paths, from the settings file beside it: exactly `nudge_dir` and
+ * `secret_file`, each an absolute path of plain segments (no `.`, no `..`, no empty segment, no
+ * trailing slash) of at most MAX_PATH_BYTES bytes. Null for a missing or linked file or anything
+ * else wrong, so a broken file stops the receiver instead of sending it somewhere else.
+ *
+ * @return array{nudge_dir: string, secret_file: string}|null
+ */
+function loadSettings(string $file): ?array
+{
+    if (is_link($file) || !is_file($file)) {
+        return null;
+    }
+    // Anything the file prints would reach the client, so a file that prints is refused. `@include`
+    // keeps the path out of the log when the file cannot be opened; a syntax error still throws.
+    ob_start();
+    try {
+        $settings = (static fn (): mixed => @include $file)();
+    } catch (\Throwable) {
+        $settings = null;
+    }
+    $printed = ob_get_clean();
+    if ($printed !== '' || !is_array($settings) || count($settings) !== 2) {
+        return null;
+    }
+    $nudge = plainPath($settings['nudge_dir'] ?? null);
+    $secret = plainPath($settings['secret_file'] ?? null);
+    if ($nudge === null || $secret === null) {
+        return null;
+    }
+    return ['nudge_dir' => $nudge, 'secret_file' => $secret];
+}
+
+/** The path itself when it is a string of plain segments and short enough, else null. */
+function plainPath(mixed $path): ?string
+{
+    if (
+        !is_string($path)
+        || strlen($path) > MAX_PATH_BYTES
+        || preg_match('~\A(?:/(?!\.{1,2}(?:/|\z))[A-Za-z0-9._-]+)+\z~', $path) !== 1
+    ) {
+        return null;
+    }
+    return $path;
+}
+
 /** Answer the request from the web server's variables. */
 function serve(): void
 {
@@ -405,8 +454,14 @@ function serve(): void
         ),
         'now' => time(),
     ];
-    $receiver = new Receiver(NUDGE_DIR, SECRET_FILE, $report);
-    $status = guarded(static fn (): int => $receiver->handle($request), $report);
+    $settings = loadSettings(__DIR__ . '/' . SETTINGS_FILE);
+    if ($settings === null) {
+        $report('settings-unusable');
+        $status = 500;
+    } else {
+        $receiver = new Receiver($settings['nudge_dir'], $settings['secret_file'], $report);
+        $status = guarded(static fn (): int => $receiver->handle($request), $report);
+    }
     http_response_code($status);
     header('Cache-Control: no-store');
     if ($status === 405) {

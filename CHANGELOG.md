@@ -390,9 +390,35 @@ All notable changes to this project are documented here. The format follows
   already tell a client to compare against, with the placeholder the pin file and the guide
   hold until the repository is live. A test requires the pin file, the README and both places in
   the install guide to hold one value, so going live changes all four in one commit.
+- A guide for product repositories (`docs`): `docs/product-repos.md` says what a product must
+  publish to be admitted: its entry in `products.yml`, the tag form, release immutability, the
+  release workflow, the exact package names and the fields inside them, the order of the rpm
+  signature, `SHA256SUMS` and the cosign bundles, the webhook and what happens to a refused tag.
+  It also says that no host admits a product pre-release today. A test ties every name, limit and
+  rule in it to the code.
 
 ### Changed
 
+- The webhook receiver reads its two paths (the nudge directory and the webhook secret file) from
+  `sync-settings.php`, a file installed beside it from the signed tag, instead of constants in
+  `sync.php` (`receiver`). A missing, linked or wrong settings file is a bare 500 with the new reason
+  `settings-unusable`. The deploy installs and checks the file with the other web files, and the
+  docroot rules answer a direct request for it with a 404. This is the first step toward running
+  more than one publisher instance on a host.
+- The deploy script serves one named instance of the publisher (`ci`): the name comes from the file
+  name of the installed script, 1 to 14 lower-case letters and digits, so that the user, the
+  folders, the units and the script of each instance start with `php-pkg-publisher-<name>`, and
+  several instances can run on one host, each with its own deploy key. The tracked unit files and
+  `sync-settings.php` keep the plain names; the deploy puts the instance after them and its own
+  site folder in the service, and a unit file of another instance is never written or restored.
+  A tag deployed to one instance changes nothing of another.
+- Release candidates `vX.Y.Z-rc.N` (`ci`): the release workflow accepts them on `main` or `develop`
+  (a final release stays on `main`), makes a GitHub pre-release from the `[Unreleased]` entries,
+  and deploys to the staging environment only. A final release deploys to staging first and to
+  production only when that passed, each in its own environment with its own ssh key. The deploy
+  script orders a candidate before its final release, and `deploy.conf` has a required `accept`
+  line (`final` or `candidate`, no default) with which a host refuses the tags it does not take,
+  whatever the workflow sent. The release notes tool and the runbook describe both kinds.
 - `publisher.yml` requires a `watch:` section (`host`: the public name, `origin`: the public IP
   address of the origin). The settings loader no longer imports the signer, so the watch does not
   load the publish modules.
@@ -422,6 +448,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The runbook's check of the webhook secret counted a line ending at the end, so a 15-character
+  secret written with a newline passed it while the receiver, which drops that line ending,
+  refused every delivery with a server error. The check now counts the secret as the receiver
+  does, and a test ties the two together. The security notes and the runbook also name both deploy
+  jobs, the release candidates a candidate host takes, the `ref-invalid` refusal, and a release
+  key rotation on every host.
 - A refused configuration (a malformed `products.yml` or `exclude.yml`, or the empty list above)
   made the run raise, so its nudge was put back and the path unit started the service again until
   the start limit. It is now one urgent alert and exit 1, and the nudge stays consumed.
