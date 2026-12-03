@@ -317,11 +317,15 @@ def test_a_keyring_package_whose_key_is_a_link_or_missing_is_refused(tmp_path: P
     for name in ("link", "empty"):
         root = tmp_path / name
         (root / "DEBIAN").mkdir(parents=True)
-        (root / "DEBIAN" / "control").write_text(
+        root.chmod(0o755)  # the modes a real packaging tree has, whatever umask the tests run under
+        (root / "DEBIAN").chmod(0o755)  # dpkg-deb refuses a control directory tighter than 0755
+        control = root / "DEBIAN" / "control"
+        control.write_text(
             "Package: k\nVersion: 1\nArchitecture: all\nMaintainer: t <t@example.invalid>\n"
             "Description: t\n",
             encoding="utf-8",
         )
+        control.chmod(0o644)
         (root / "usr" / "share" / "keyrings").mkdir(parents=True)
         if name == "link":
             (root / "usr" / "share" / "keyrings" / "rabib-archive-keyring.gpg").symlink_to(

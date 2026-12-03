@@ -124,6 +124,7 @@ def world(tools: Tools, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Wo
 def site(tmp_path: Path) -> Site:
     root = tmp_path / "site"
     root.mkdir(mode=0o755)
+    root.chmod(0o755)  # the operator's 0755, whatever umask the tests run under
     return generation.open_site(root)
 
 
@@ -145,6 +146,7 @@ def _old_only_files(site: Site, world: World, tmp_path: Path, now: float) -> tup
     first = _install(site, world.tree_a, world.entries_a, now)
     other_root = tmp_path / "other"
     other_root.mkdir(mode=0o755)
+    other_root.chmod(0o755)  # the operator's 0755, whatever umask the tests run under
     other = generation.open_site(other_root)
     _install(other, world.tree_b, world.entries_b, now)
     names = sorted(_stored(site) - _stored(other))
@@ -524,6 +526,7 @@ def test_a_stored_file_that_differs_from_the_fresh_copy_is_replaced(
     _install(site, world.tree_a, world.entries_a, now)
     other_root = tmp_path / "other"
     other_root.mkdir(mode=0o755)
+    other_root.chmod(0o755)  # the operator's 0755, whatever umask the tests run under
     other = generation.open_site(other_root)
     _install(other, world.tree_b, world.entries_b, now)
     shared = sorted(p for p in _stored(site) & _stored(other) if "primary" in p)
@@ -1074,6 +1077,7 @@ def test_a_strict_umask_does_not_close_the_tree_to_the_web_server(
 ) -> None:
     root = tmp_path / "strict"
     root.mkdir(mode=0o755)
+    root.chmod(0o755)  # the operator's 0755, whatever umask the tests run under
     previous = os.umask(0o077)
     try:
         site = generation.open_site(root)
@@ -1311,6 +1315,7 @@ def test_a_restrictive_umask_does_not_hide_the_served_tree(world: World, tmp_pat
     # the units run with UMask=0077 while the web server, another user, reads the site
     root = tmp_path / "site"
     root.mkdir(mode=0o755)
+    root.chmod(0o755)  # the operator's 0755, whatever umask the tests run under
     previous = os.umask(0o077)
     try:
         site = generation.open_site(root)
