@@ -165,12 +165,15 @@ def test_the_publisher_and_the_watch_read_the_same_settings_file() -> None:
 
 def test_the_check_runs_the_installed_deploy_script_as_root_and_writes_only_its_state() -> None:
     service = _unit(CHECK)["Service"]
-    assert shlex.split(service["ExecStart"]) == [pkg_deploy.SELF_PATH.as_posix(), "check"]
+    # the tracked names, with an instance put in, are the places the deploy script uses
+    layout = pkg_deploy.Layout.at_host("alpha", Path("/docroot"), Path("/site"), "final")
+    command = shlex.split(service["ExecStart"])
+    assert [layout.personalise(command[0]), *command[1:]] == [layout.self_path.as_posix(), "check"]
     assert service["Type"] == "oneshot"
     assert service["TimeoutStartSec"]
     # no User=: the docroot belongs to the site, and the script refuses to run as anyone else
     assert "User" not in service
-    assert service["ReadWritePaths"] == pkg_deploy.STATE_DIR.as_posix()
+    assert layout.personalise(service["ReadWritePaths"]) == layout.state_dir.as_posix()
     # a panel may place the docroot under /home: `true` would make every file in it read as missing
     assert service["ProtectHome"] == "read-only"
     for key, value in {
@@ -190,6 +193,11 @@ def test_every_schedule_and_every_service_a_deploy_must_stop_is_in_the_scripts_l
     assert on_a_schedule == set(pkg_deploy.SCHEDULES)
     stopped = {name for name in ALL if name.endswith(".service")} - {NOTIFY, CHECK}
     assert stopped == set(pkg_deploy.SERVICES)
+    # and the installed names carry the instance, and the failure notifier accepts every one
+    layout = pkg_deploy.Layout.at_host("a" * 14, Path("/docroot"), Path("/site"), "final")
+    assert set(layout.schedules) == {layout.personalise(name) for name in on_a_schedule}
+    for name in ALL:
+        assert notifier.UNIT_NAME.fullmatch(layout.personalise(name)), name
     # the deploy stops the check's timer; a check already running takes the deploy's lock and
     # skips (`DEPLOY CHECK SKIPPED`, in test_deploy.py), and the unit is installed like the others
     assert pkg_deploy.UNIT_FILE.fullmatch(CHECK)

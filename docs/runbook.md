@@ -8,21 +8,32 @@ server and CDN steps are host-specific and are not here. Placeholders in angle b
 `<release-public-key>`, `<deploy-key-file>`, `<origin-host>`, `<ssh-port>`, `<bundle-file>`,
 `<keyring-file>`.
 
+`<instance>` is the name of one publisher on the host: 1 to 14 characters, lower-case letters and
+digits, starting with a letter. A host can run several, each with its own user, folders, units,
+deploy script and deploy key, so that a change can be tried on one before the other gets it. The
+name is not in the repository: the tracked unit and settings files carry the plain name
+`php-pkg-publisher`, and the deploy puts `-<instance>` after it everywhere (so the tracked unit
+`php-pkg-publisher.service` is installed as `php-pkg-publisher-<instance>.service`), and the folder
+`/srv/pkg/site` that the tracked service names is replaced by the `site_root` of this instance. The
+name comes from the name of the installed deploy script (step 7), which only root can change. The
+user `php-pkg-publisher-<instance>` must fit the 32 characters of a user name, which is why the
+name is at most 14. Everything below is written for one instance; do the steps once for each.
+
 ## What runs
 
 | Unit | Role |
 |---|---|
-| `php-pkg-publisher.service` | One publisher run: admit new releases, then build, sign and publish. |
-| `php-pkg-publisher.timer` | Starts the service daily. |
-| `php-pkg-publisher.path` | Starts the service when the webhook receiver creates the nudge file. |
-| `php-pkg-publisher-watch.service` | The hourly watch; it shares no code path with the run. |
-| `php-pkg-publisher-watch.timer` | Starts the watch hourly. |
-| `php-pkg-publisher-notify@.service` | Tells the operator that the named unit failed. |
-| `php-pkg-publisher-deploy-check.service` | Compares the host with what the last deploy wrote; it fails, and the failure is alerted, when anything differs. Runs as root. |
-| `php-pkg-publisher-deploy-check.timer` | Starts the check hourly. |
+| `php-pkg-publisher-<instance>.service` | One publisher run: admit new releases, then build, sign and publish. |
+| `php-pkg-publisher-<instance>.timer` | Starts the service daily. |
+| `php-pkg-publisher-<instance>.path` | Starts the service when the webhook receiver creates the nudge file. |
+| `php-pkg-publisher-<instance>-watch.service` | The hourly watch; it shares no code path with the run. |
+| `php-pkg-publisher-<instance>-watch.timer` | Starts the watch hourly. |
+| `php-pkg-publisher-<instance>-notify@.service` | Tells the operator that the named unit failed. |
+| `php-pkg-publisher-<instance>-deploy-check.service` | Compares the host with what the last deploy wrote; it fails, and the failure is alerted, when anything differs. Runs as root. |
+| `php-pkg-publisher-<instance>-deploy-check.timer` | Starts the check hourly. |
 
-The publisher's units run as `php-pkg-publisher`, from `/opt/php-pkg-publisher`, with the settings
-in `/etc/php-pkg-publisher/publisher.yml`. The deploy check runs as root, because the docroot
+The publisher's units run as `php-pkg-publisher-<instance>`, from `/opt/php-pkg-publisher-<instance>`, with the settings
+in `/etc/php-pkg-publisher-<instance>/publisher.yml`. The deploy check runs as root, because the docroot
 belongs to the site (see "Deploying a change"). They are in `deploy/systemd/`.
 
 The watch alerts, at most once a day for each, when the GitHub token has fewer than 30 days left,
@@ -33,7 +44,7 @@ long, so the path unit is not starting runs).
 ## The publisher user and its directories
 
 The six working directories must be distinct and none may lie inside another. `<publisher-user>`
-must be the `User=` of the units (`php-pkg-publisher`) and `<site-root>` the site path in the
+must be the `User=` of the units (`php-pkg-publisher-<instance>`) and `<site-root>` the site path in the
 service's `ReadWritePaths=`. The site is readable by the web server; the state, cache, trust, work
 and lock directories and the signing home belong to the publisher user and are closed to everyone
 else. The nudge directory is shared: the webhook receiver (running as the web server's user,
@@ -44,38 +55,38 @@ not read.
 
 ```sh
 useradd --system --no-create-home --shell /usr/sbin/nologin <publisher-user>
-install -d -m 0755 /etc/php-pkg-publisher
+install -d -m 0755 /etc/php-pkg-publisher-<instance>
 install -d -m 0755 -o <publisher-user> <site-root>
-install -d -m 0710 -o <publisher-user> -g <web-group> /var/lib/php-pkg-publisher
+install -d -m 0710 -o <publisher-user> -g <web-group> /var/lib/php-pkg-publisher-<instance>
 for name in state cache trust work lock gnupg; do
-  install -d -m 0700 -o <publisher-user> /var/lib/php-pkg-publisher/$name
+  install -d -m 0700 -o <publisher-user> /var/lib/php-pkg-publisher-<instance>/$name
 done
-install -d -m 2770 -o <publisher-user> -g <web-group> /var/lib/php-pkg-publisher/nudge
+install -d -m 2770 -o <publisher-user> -g <web-group> /var/lib/php-pkg-publisher-<instance>/nudge
 ```
 
 ## Settings
 
-`/etc/php-pkg-publisher/publisher.yml` has no defaults: a missing key stops the run before it
+`/etc/php-pkg-publisher-<instance>/publisher.yml` has no defaults: a missing key stops the run before it
 touches anything, and a repeated or unknown key is an error with its line number. It holds
 locations and public pins only, never a secret.
 
 ```yaml
-products: /etc/php-pkg-publisher/products.yml
-exclude: /etc/php-pkg-publisher/exclude.yml
+products: /etc/php-pkg-publisher-<instance>/products.yml
+exclude: /etc/php-pkg-publisher-<instance>/exclude.yml
 site: <site-root>
-state: /var/lib/php-pkg-publisher/state
-cache: /var/lib/php-pkg-publisher/cache
-trust: /var/lib/php-pkg-publisher/trust
-work: /var/lib/php-pkg-publisher/work
-lock: /var/lib/php-pkg-publisher/lock
-nudge: /var/lib/php-pkg-publisher/nudge/sync
-rpm_key: /etc/php-pkg-publisher/rpm-signing.asc
-token: {file: /etc/php-pkg-publisher/github.token, expires: "2027-01-31"}
-alert: {file: /etc/php-pkg-publisher/telegram.conf}
+state: /var/lib/php-pkg-publisher-<instance>/state
+cache: /var/lib/php-pkg-publisher-<instance>/cache
+trust: /var/lib/php-pkg-publisher-<instance>/trust
+work: /var/lib/php-pkg-publisher-<instance>/work
+lock: /var/lib/php-pkg-publisher-<instance>/lock
+nudge: /var/lib/php-pkg-publisher-<instance>/nudge/sync
+rpm_key: /etc/php-pkg-publisher-<instance>/rpm-signing.asc
+token: {file: /etc/php-pkg-publisher-<instance>/github.token, expires: "2027-01-31"}
+alert: {file: /etc/php-pkg-publisher-<instance>/telegram.conf}
 signing:
-  home: /var/lib/php-pkg-publisher/gnupg
+  home: /var/lib/php-pkg-publisher-<instance>/gnupg
   fingerprint: <signing-subkey-fingerprint>
-  certificate: /etc/php-pkg-publisher/signing-certificate.asc
+  certificate: /etc/php-pkg-publisher-<instance>/signing-certificate.asc
   primary: <primary-key-fingerprint>
 watch: {host: pkg.example.org, origin: <origin-public-ip>}
 ```
@@ -116,12 +127,14 @@ and others (mode `0600`).
   refused: the master key stays offline. The subkey has no passphrase.
 - **The rpm key** (`rpm_key`) is the public key the publisher checks every rpm against.
 - **The webhook secret** is read by the receiver only, from
-  `/etc/php-pkg-publisher-webhook/secret`: at least 16 bytes, readable by the web server's user
+  `/etc/php-pkg-publisher-<instance>-webhook/secret`: at least 16 bytes, not counting a line
+  ending at the end, readable by the web server's user
   and no one else. The same value is the secret of the GitHub webhook. Without it every delivery
   fails with a server error.
 
 Every server error the receiver decides on, or catches, writes one line to PHP's error log (where
 its `error_log` setting points): the prefix `pkg-hook:` and a reason, which is
+`settings-unusable` (the settings file beside the receiver is missing, linked or wrong),
 `nudge-directory-missing`, `secret-unusable`, `guid-directory-unusable`, `nudge-failed`, or
 `internal-error` followed by the exception class. A line never holds a path, a secret or an
 exception message. A fatal error PHP cannot catch (the memory or time limit) is a bare 500 that PHP
@@ -138,7 +151,7 @@ checks its signature before anything from it is installed). The commands were ru
 Ubuntu 22.04 container; what the web server and systemd do with the result is checked on the
 staging site, not here. `<docroot>` is the web server's document root for the site; `<site-root>`
 is outside it. Nothing from the checkout is copied by hand except the deploy script (step 7): the
-first deploy (step 8) installs the code, `products.yml`, the units and the two web files, so every
+first deploy (step 8) installs the code, `products.yml`, the units and the three web files, so every
 later deploy replaces exactly what the first one put there.
 
 One rule decides the layout: the web server's user runs PHP, so it must never be able to change
@@ -155,7 +168,7 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
 
 2. Create the publisher user and its directories, with the commands of the section above.
 
-3. Put the settings in `/etc/php-pkg-publisher/`. `products.yml`, the file `publisher.yml` points
+3. Put the settings in `/etc/php-pkg-publisher-<instance>/`. `products.yml`, the file `publisher.yml` points
    at, is not among them: it comes with the first deploy, owned by root and mode `0644`.
 
    | File | Owner, mode | Content |
@@ -166,21 +179,21 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    | `github.token`, `telegram.conf` | `<publisher-user>`, `0600` | The secrets above. |
 
    ```sh
-   install -m 0644 /dev/null /etc/php-pkg-publisher/exclude.yml
-   printf 'exclude: []\n' > /etc/php-pkg-publisher/exclude.yml
-   install -m 0644 <rpm-key-file> /etc/php-pkg-publisher/rpm-signing.asc
-   install -m 0644 <certificate-file> /etc/php-pkg-publisher/signing-certificate.asc
-   install -m 0600 -o <publisher-user> <token-file> /etc/php-pkg-publisher/github.token
-   install -m 0600 -o <publisher-user> <alert-file> /etc/php-pkg-publisher/telegram.conf
+   install -m 0644 /dev/null /etc/php-pkg-publisher-<instance>/exclude.yml
+   printf 'exclude: []\n' > /etc/php-pkg-publisher-<instance>/exclude.yml
+   install -m 0644 <rpm-key-file> /etc/php-pkg-publisher-<instance>/rpm-signing.asc
+   install -m 0644 <certificate-file> /etc/php-pkg-publisher-<instance>/signing-certificate.asc
+   install -m 0600 -o <publisher-user> <token-file> /etc/php-pkg-publisher-<instance>/github.token
+   install -m 0600 -o <publisher-user> <alert-file> /etc/php-pkg-publisher-<instance>/telegram.conf
    ```
 
 4. Store the webhook secret where the receiver reads it. The folder lets the web server's group in
-   and no one else; the secret must hold at least 16 bytes:
+   and no one else; the secret must hold at least 16 bytes, not counting a line ending at the end:
 
    ```sh
-   install -d -m 0750 -o root -g <web-group> /etc/php-pkg-publisher-webhook
-   install -m 0640 -o root -g <web-group> <webhook-secret-file> /etc/php-pkg-publisher-webhook/secret
-   test "$(wc -c < /etc/php-pkg-publisher-webhook/secret)" -ge 16
+   install -d -m 0750 -o root -g <web-group> /etc/php-pkg-publisher-<instance>-webhook
+   install -m 0640 -o root -g <web-group> <webhook-secret-file> /etc/php-pkg-publisher-<instance>-webhook/secret
+   test "$(tr -d '\r\n' < /etc/php-pkg-publisher-<instance>-webhook/secret | wc -c)" -ge 16
    ```
 
 5. Import the signing subkey. The signer needs a subkey with no passphrase, so remove the
@@ -204,10 +217,10 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    and `<plain-export>` on the offline machine once the host has the key:
 
    ```sh
-   install -m 0600 -o <publisher-user> <plain-export> /var/lib/php-pkg-publisher/work/subkey.asc
-   runuser -u <publisher-user> -- gpg --homedir <signing-home> --import /var/lib/php-pkg-publisher/work/subkey.asc
+   install -m 0600 -o <publisher-user> <plain-export> /var/lib/php-pkg-publisher-<instance>/work/subkey.asc
+   runuser -u <publisher-user> -- gpg --homedir <signing-home> --import /var/lib/php-pkg-publisher-<instance>/work/subkey.asc
    runuser -u <publisher-user> -- gpg --homedir <signing-home> --list-secret-keys
-   rm /var/lib/php-pkg-publisher/work/subkey.asc
+   rm /var/lib/php-pkg-publisher-<instance>/work/subkey.asc
    runuser -u <publisher-user> -- gpgconf --homedir <signing-home> --kill gpg-agent
    ```
 
@@ -220,8 +233,9 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    runuser -u <publisher-user> -- gpgconf --homedir <signing-home> --kill gpg-agent
    ```
 
-6. Lock the docroot. The deploy (step 8) puts the two web files in it: `sync.php`, which the rule
-   in `.htaccess` serves as `/hooks/sync`, and `.htaccess`. Root owns every file there: the
+6. Lock the docroot. The deploy (step 8) puts the three web files in it: `sync.php`, which the rule
+   in `.htaccess` serves as `/hooks/sync`, `sync-settings.php`, which holds the two paths the
+   receiver uses, and `.htaccess`. Root owns every file there: the
    publisher never writes in `<docroot>` (it flips `current` inside `<site-root>`) and the web
    server's user only reads. Root makes the two links once; they point into `<site-root>`, so the
    links never change. `keyring/` holds the two keyring packages, built offline and placed by hand;
@@ -232,8 +246,8 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    `<docroot>`, and `<docroot>` carries the immutable flag, which stops a rename, a delete and any
    new entry in it, even by its owner. `<docroot>` must already exist and hold only the site's
    files: the commands make root the owner of everything in it, and the deploy check reports every
-   entry except `.htaccess`, `sync.php`, `apt`, `rpm` and `keyring`, so remove a panel's default
-   files first. The site user can no longer create entries in `<docroot-parent>`, so anything it
+   entry except `.htaccess`, `sync.php`, `sync-settings.php`, `apt`, `rpm` and `keyring`, so
+   remove a panel's default files first. The site user can no longer create entries in `<docroot-parent>`, so anything it
    must write there (logs, caches, uploads) has to live in folders it already owns or somewhere
    else. The flag needs a file system that supports it (ext4 and xfs do), and a tool that writes
    into `<docroot>`, such as a certificate client leaving challenge files there, then fails: keep
@@ -255,14 +269,38 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
 
    The two links are made once: on a repeat, leave out the `ln` lines.
 
+   The web server must follow these links out of the site's own folder. A server that confines each
+   site to its folder (OpenLiteSpeed's `restrained`, on by default in some control panels) answers 403 for
+   a target outside `<docroot-parent>`, and its log says "beyond restrained VHOST root". Either
+   switch the confinement off for this site alone, or keep `<site-root>` inside `<docroot-parent>`.
+   With it off, a link planted in a served folder could lead anywhere the web user can read, so the
+   two locks above, the root-owned `<site-root>` parent and the checks after step 8 are what keep
+   it safe: never give the site user write access to `<docroot>` or `<site-root>`, and run those
+   checks after each change to the web server or the panel.
+
+   A site that is not yet public (a staging site) can ask for a login on `/apt`, `/rpm` and
+   `/keyring`, and nowhere else: `/hooks/sync` must stay open, because GitHub cannot log in and the
+   receiver checks the signature of every delivery itself. Use the web server's own basic
+   authentication, with a login name made for it (never the name of a system account) and a long
+   random password that is used nowhere else. Two traps: the rule is tied to the links, so
+   reload the web server after the first publish and after any change to its configuration, and
+   a directory with no index answers 404 before the login is asked for. Check with real files: a
+   request with no login and one with a wrong password both answer 401, the right one answers 200,
+   and the answers stay the same after a new generation is published. The redirects under `/pool`
+   are not protected: they point at assets that GitHub serves in public anyway.
+
 7. Set up the deploy: the user the release workflow logs in as, its locked key, the one sudo line,
    the files the script reads, and the script itself, which is the only file you copy by hand.
    `<deploy-public-key>` is the public half of a new key pair made for this alone (see "Deploying a
    change"), written as the key type and the key, such as `ssh-ed25519 AAAA...`, with no comment.
    `<release-public-key>` is the public half of the key you sign release tags with, in the same
-   form. The user needs `/bin/sh`: sshd runs the forced command through the shell of the user, and
-   a `nologin` shell refuses it. Its password stays locked, as `useradd` leaves it, which needs
-   `UsePAM yes` in sshd (the default on Debian and Ubuntu, and the setting this was run with:
+   form. Each instance has its own `<deploy-user>` and its own deploy key pair: the commands below
+   create the user and replace its `authorized_keys`, so a second instance needs a second name.
+   `<accept>` is which tags this instance takes: `final` for `vX.Y.Z` only, `candidate` for those
+   and the release candidates `vX.Y.Z-rc.N` too. It has no default, and the script refuses a tag
+   of the other kind itself, whatever the workflow sent. The user needs `/bin/sh`: sshd runs the
+   forced command through the shell of the user, and a `nologin` shell refuses it. Its password
+   stays locked, as `useradd` leaves it, which needs `UsePAM yes` in sshd (the default on Debian and Ubuntu, and the setting this was run with:
    `sshd -T` prints `usepam yes`). The sudoers line is written to a temporary file and installed
    only if `visudo` accepts it, because a broken file in `/etc/sudoers.d` stops sudo for everyone.
    The key allows one thing: it runs the script, through sudo, with no arguments, and with no
@@ -275,21 +313,21 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    useradd --create-home --shell /bin/sh <deploy-user>
    install -d -m 0700 -o <deploy-user> -g <deploy-user> /home/<deploy-user>/.ssh
    install -m 0600 -o <deploy-user> -g <deploy-user> /dev/null /home/<deploy-user>/.ssh/authorized_keys
-   printf '%s\n' 'restrict,command="/usr/bin/sudo /usr/local/sbin/php-pkg-publisher-deploy" <deploy-public-key>' \
+   printf '%s\n' 'restrict,command="/usr/bin/sudo /usr/local/sbin/php-pkg-publisher-<instance>-deploy" <deploy-public-key>' \
      > /home/<deploy-user>/.ssh/authorized_keys
    sudoers="$(mktemp)"
-   printf '<deploy-user> ALL=(root) NOPASSWD: /usr/local/sbin/php-pkg-publisher-deploy ""\n' \
+   printf '<deploy-user> ALL=(root) NOPASSWD: /usr/local/sbin/php-pkg-publisher-<instance>-deploy ""\n' \
      > "$sudoers"
-   visudo -cf "$sudoers" && install -m 0440 "$sudoers" /etc/sudoers.d/php-pkg-publisher-deploy
+   visudo -cf "$sudoers" && install -m 0440 "$sudoers" /etc/sudoers.d/php-pkg-publisher-<instance>-deploy
    rm "$sudoers"
-   install -d -m 0755 /etc/php-pkg-publisher-deploy
-   install -m 0644 /dev/null /etc/php-pkg-publisher-deploy/deploy.conf
-   printf 'docroot=<docroot>\nsite_root=<site-root>\n' > /etc/php-pkg-publisher-deploy/deploy.conf
-   install -m 0644 /dev/null /etc/php-pkg-publisher-deploy/allowed_signers
+   install -d -m 0755 /etc/php-pkg-publisher-<instance>-deploy
+   install -m 0644 /dev/null /etc/php-pkg-publisher-<instance>-deploy/deploy.conf
+   printf 'docroot=<docroot>\nsite_root=<site-root>\naccept=<accept>\n' > /etc/php-pkg-publisher-<instance>-deploy/deploy.conf
+   install -m 0644 /dev/null /etc/php-pkg-publisher-<instance>-deploy/allowed_signers
    printf 'php-pkg-publisher-release namespaces="git" <release-public-key>\n' \
-     > /etc/php-pkg-publisher-deploy/allowed_signers
-   install -d -m 0711 /var/lib/php-pkg-publisher-deploy
-   install -d -m 0700 /var/lib/php-pkg-publisher-deploy/backups
+     > /etc/php-pkg-publisher-<instance>-deploy/allowed_signers
+   install -d -m 0711 /var/lib/php-pkg-publisher-<instance>-deploy
+   install -d -m 0700 /var/lib/php-pkg-publisher-<instance>-deploy/backups
    ```
 
    If sshd has an `AllowUsers` or `AllowGroups` line, it must name `<deploy-user>`.
@@ -316,25 +354,25 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
      script="$(mktemp)" && trap 'rm -f "$script"' EXIT \
        && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git \
          -c gpg.format=ssh \
-         -c gpg.ssh.allowedSignersFile=/etc/php-pkg-publisher-deploy/allowed_signers \
+         -c gpg.ssh.allowedSignersFile=/etc/php-pkg-publisher-<instance>-deploy/allowed_signers \
          -c gpg.ssh.program=/usr/bin/ssh-keygen \
          -c gpg.program=/bin/false -c gpg.openpgp.program=/bin/false -c gpg.x509.program=/bin/false \
          verify-tag <tag> \
        && test "$(git for-each-ref --format='%(tag)' refs/tags/<tag>)" = <tag> \
        && git cat-file blob <tag>:deploy/pkg_deploy.py > "$script" \
-       && install -m 0755 "$script" /usr/local/sbin/php-pkg-publisher-deploy
+       && install -m 0755 "$script" /usr/local/sbin/php-pkg-publisher-<instance>-deploy
    ) || { echo 'script not installed' >&2; false; }
    ```
 
 8. Deploy the first tag by hand, from the same checkout. This installs the
-   code in `/opt/php-pkg-publisher/publisher`, `products.yml`, the units and the two web files,
+   code in `/opt/php-pkg-publisher-<instance>/publisher`, `products.yml`, the units and the three web files,
    and records them, so that later deploys and the check know what they put there. It prints
    `deployed <tag>`. Then enable the units, with the deploy check last, as in "Starting,
    stopping and recovering the units":
 
    ```sh
    git bundle create <bundle-file> refs/tags/<tag>
-   /usr/local/sbin/php-pkg-publisher-deploy < <bundle-file>
+   /usr/local/sbin/php-pkg-publisher-<instance>-deploy < <bundle-file>
    ```
 
 Check the result. The web server's user must read the webhook secret and write in the nudge
@@ -343,15 +381,15 @@ directory, and do nothing else: it must not read the state or the secrets, write
 is the web server's user; the first two commands must succeed, the others must fail):
 
 ```sh
-namei -l /opt/php-pkg-publisher/publisher/__main__.py <docroot>/sync.php
-runuser -u <web-user> -- test -r /etc/php-pkg-publisher-webhook/secret
-runuser -u <web-user> -- test -w /var/lib/php-pkg-publisher/nudge
-runuser -u <web-user> -- test -w /opt/php-pkg-publisher
+namei -l /opt/php-pkg-publisher-<instance>/publisher/__main__.py <docroot>/sync.php
+runuser -u <web-user> -- test -r /etc/php-pkg-publisher-<instance>-webhook/secret
+runuser -u <web-user> -- test -w /var/lib/php-pkg-publisher-<instance>/nudge
+runuser -u <web-user> -- test -w /opt/php-pkg-publisher-<instance>
 runuser -u <web-user> -- test -w <docroot>
 runuser -u <web-user> -- test -w <docroot>/..
-runuser -u <web-user> -- test -r /var/lib/php-pkg-publisher/state
-runuser -u <web-user> -- test -r /var/lib/php-pkg-publisher/gnupg
-runuser -u <web-user> -- test -r /etc/php-pkg-publisher/github.token
+runuser -u <web-user> -- test -r /var/lib/php-pkg-publisher-<instance>/state
+runuser -u <web-user> -- test -r /var/lib/php-pkg-publisher-<instance>/gnupg
+runuser -u <web-user> -- test -r /etc/php-pkg-publisher-<instance>/github.token
 ```
 
 The flag must show as `i` in the listing of `<docroot>`, and nothing in it may belong to another
@@ -372,9 +410,9 @@ Run them as root, switching to the publisher user (which has no login shell) the
 runs it (shown for `run`; replace it with any command below):
 
 ```sh
-cd /opt/php-pkg-publisher
-runuser -u <publisher-user> -- env PYTHONPATH=/opt/php-pkg-publisher TMPDIR=/tmp \
-  python3 -s -m publisher --config /etc/php-pkg-publisher/publisher.yml run
+cd /opt/php-pkg-publisher-<instance>
+runuser -u <publisher-user> -- env PYTHONPATH=/opt/php-pkg-publisher-<instance> TMPDIR=/tmp \
+  python3 -s -m publisher --config /etc/php-pkg-publisher-<instance>/publisher.yml run
 ```
 
 Every command except `status` takes the same exclusive lock as a run and waits for it, then stops
@@ -417,8 +455,8 @@ fails with "no deploy recorded", and the failure is alerted every hour.
 
 ```sh
 systemctl daemon-reload
-systemctl enable --now php-pkg-publisher.path php-pkg-publisher.timer php-pkg-publisher-watch.timer
-systemctl enable --now php-pkg-publisher-deploy-check.timer
+systemctl enable --now php-pkg-publisher-<instance>.path php-pkg-publisher-<instance>.timer php-pkg-publisher-<instance>-watch.timer
+systemctl enable --now php-pkg-publisher-<instance>-deploy-check.timer
 ```
 
 How a run ends:
@@ -434,23 +472,23 @@ allows five starts within ten minutes and refuses the sixth (the journal says "S
 repeated too quickly"); the path unit fails too, so webhooks no longer start runs (the daily timer
 keeps trying). The watch alerts
 `nudge-stale` when the nudge file is older than 2 hours. Find the cause in
-`journalctl -u php-pkg-publisher.service`, then clear the limit and start watching again:
+`journalctl -u php-pkg-publisher-<instance>.service`, then clear the limit and start watching again:
 
 ```sh
-systemctl reset-failed php-pkg-publisher.service php-pkg-publisher.path
-systemctl start php-pkg-publisher.path
+systemctl reset-failed php-pkg-publisher-<instance>.service php-pkg-publisher-<instance>.path
+systemctl start php-pkg-publisher-<instance>.path
 ```
 
 To stop publishing for good, stop the path unit and the timer. A run in progress goes on until it
-ends; `systemctl stop php-pkg-publisher.service` ends it (exit 143).
+ends; `systemctl stop php-pkg-publisher-<instance>.service` ends it (exit 143).
 
 ```sh
-systemctl disable --now php-pkg-publisher.path php-pkg-publisher.timer
+systemctl disable --now php-pkg-publisher-<instance>.path php-pkg-publisher-<instance>.timer
 ```
 
 A stopped run leaves its nudge file, and the receiver keeps making one for every release, so
 nothing takes it. The watch then sends `nudge-stale` once a day. Either stop the watch as well
-(`systemctl disable --now php-pkg-publisher-watch.timer`) or take the webhook out of the web
+(`systemctl disable --now php-pkg-publisher-<instance>-watch.timer`) or take the webhook out of the web
 server and remove the nudge file.
 
 The web server's group may create entries in the nudge directory. If one named `sync` is not a
@@ -458,8 +496,8 @@ file, the run sets it aside as `sync.rejected-` and a number, logs an error and 
 removes them: look at what the web server's user put there, then delete them as root.
 
 ```sh
-ls -l /var/lib/php-pkg-publisher/nudge
-rm -r /var/lib/php-pkg-publisher/nudge/sync.rejected-*
+ls -l /var/lib/php-pkg-publisher-<instance>/nudge
+rm -r /var/lib/php-pkg-publisher-<instance>/nudge/sync.rejected-*
 ```
 
 ## A stored file is missing
@@ -557,7 +595,20 @@ Actions secrets); without them the failed run is the notice.
 
 ## Releasing
 
-A release is a signed tag on `main`:
+A release is a signed tag `vX.Y.Z` on `main`. Before it, a release candidate `vX.Y.Z-rc.N` (`N`
+from 1, no leading zero; `rc.2` follows `rc.1`) tries the change on the staging host: it may be
+tagged on `main` or on `develop`, takes its notes from `## [Unreleased]` (which must have entries),
+becomes a GitHub pre-release, and is deployed to the staging host only. To cut one, skip step 1,
+make step 2 print the notes with `v<version>-rc.1`, and tag the commit with the name in both
+places (signed as in step 3):
+
+```sh
+git tag -s v<version>-rc.1 -m "Release v<version>-rc.1"
+git push origin v<version>-rc.1
+```
+
+A release candidate sorts before its own final release, so the final release of the same number
+can follow it, and a candidate is refused once its final release is installed.
 
 1. In `CHANGELOG.md`, move the entries of `## [Unreleased]` under a new
    `## [<version>] - YYYY-MM-DD` heading, and merge that change to `main`.
@@ -577,25 +628,36 @@ A release is a signed tag on `main`:
    ```
 
 The `Release` workflow starts on the pushed tag, runs every CI gate, and then makes the GitHub
-Release titled `PHP Package Publisher – v<version>` with those notes. It makes no release when
-the tag is not `vX.Y.Z` (no leading zeros), is not an annotated tag, is not on `main`, when the
-changelog has no dated section for it, or when `[Unreleased]` still has entries. After the
-release, its `deploy` job sends the tag to the host. The workflow does not check the tag's
-signature: the host does that before it uses a tag, as described below. Do the GitHub setup of
-"Deploying a change" before the first tag: until then, a tag makes the release and the deploy job
-fails.
+Release titled `PHP Package Publisher – v<version>` with those notes; a release candidate is made
+as a pre-release. It makes no release when the tag is not `vX.Y.Z` or `vX.Y.Z-rc.N` (no leading
+zeros), is not an annotated tag, or is not on `main` (a release candidate may be on `develop`
+instead). For a final release it also makes none when the changelog has no dated section for it
+or when `[Unreleased]` still has entries; for a release candidate, when `[Unreleased]` has no
+entries. After the
+release, its `deploy-staging` job sends the tag to the staging host and, for a final release only
+and only once that has passed, its `deploy-production` job sends it to the production host. The
+workflow does not check the tag's signature: each host does that before it uses a tag, as
+described below. Do the GitHub setup of "Deploying a change" before the first tag: until then, a
+tag makes the release and the deploy jobs fail.
 
 ## Deploying a change
 
 A pushed tag deploys itself, and the host never pulls. After the `Release` workflow has made the
-release, its `deploy` job sends a `git bundle` of the tag over ssh to the host, to the locked key
-of step 7 of "Setting up the host". The host does not trust the job. The script accepts a bundle
-only when it holds exactly one ref, an annotated tag named `vX.Y.Z` whose signed name is the same,
-signed by the key in `allowed_signers`, and the version is not older than the last deploy and was
-not rolled back. Only then does it read the known files from the signed commit, load the new
-`products.yml` as the publisher user, stop the units, replace each file by a rename, replace
-itself last, and start the units again. Whatever fails after the first file changed puts the
-backup back. The signing key never leaves you: what GitHub holds can only carry bundles.
+release, its deploy jobs send a `git bundle` of the tag over ssh to a host, to the locked key
+of step 7 of "Setting up the host". A host does not trust the job. The script accepts a bundle
+only when it holds exactly one ref, an annotated tag named `vX.Y.Z` (or `vX.Y.Z-rc.N`, on a host
+whose `accept` is `candidate`) whose signed name is the same, signed by the key in
+`allowed_signers`, and the version is not older than the last deploy and was not rolled back.
+Only then does it read the known files from the signed commit, load the new `products.yml` as
+the publisher user, stop the units, replace each file by a rename, replace itself last, and
+start the units again. Whatever fails after the first file changed puts the backup back. The
+signing key never leaves you: what GitHub holds can only carry bundles.
+
+The production job runs only after the staging job has passed. If a newer tag is pushed while a
+final release waits for its staging job, GitHub cancels the waiting one, and its production job
+is skipped: production does not get that tag. The run's page then shows both jobs as not run.
+Run the jobs of that release's run again (the page's "Re-run all jobs", or `gh run rerun <id>`),
+or let the next final release carry the change.
 
 ### Before the first tag
 
@@ -608,11 +670,14 @@ backup back. The signing key never leaves you: what GitHub holds can only carry 
 
    Delete the file once the secret is saved.
 
-2. In the repository's settings, create the environment `production` and limit its deployment
-   tags to `v*`. Do this first: GitHub creates an environment that a workflow names but that does
-   not exist yet, with no rule at all.
+2. In the repository's settings, create the environments `staging` and `production` and limit the
+   deployment tags of each to `v*`. Do this first: GitHub creates an environment that a workflow
+   names but that does not exist yet, with no rule at all. The host of `staging` has `accept` set
+   to `candidate` and the host of `production` has `final`: the workflow already keeps release
+   candidates out of production, and the host refuses them as well.
 
-3. Add three secrets to that environment (not to the repository):
+3. Add three secrets to each environment (not to the repository), with that host's own values and
+   its own key pair of step 1:
 
    | Secret | Content |
    |---|---|
@@ -637,7 +702,7 @@ backup back. The signing key never leaves you: what GitHub holds can only carry 
 ### What the log shows
 
 The workflow log of a public repository is public, so the host prints one fixed line and ssh is
-quiet; the detail goes to the journal (`journalctl -t php-pkg-publisher-deploy`). Anything but the
+quiet; the detail goes to the journal (`journalctl -t php-pkg-publisher-<instance>-deploy`). Anything but the
 first row is a failed job:
 
 | Line | Exit | Meaning |
@@ -653,16 +718,16 @@ first row is a failed job:
 |---|---|
 | `bundle-invalid` | Not a bundle, one that does not verify, or one that cannot be fetched. |
 | `bundle-size` | Over 64 MiB. |
-| `config-invalid` | `deploy.conf` or `allowed_signers` is missing, not root's, writable by others, or malformed. |
+| `config-invalid` | `deploy.conf` (it needs `docroot`, `site_root` and `accept`) or `allowed_signers` is missing, not root's, writable by others, or malformed, or the script's file name names no instance. |
 | `host-busy` | A deploy, a rollback or a command is running. Run the job again. |
 | `not-root` | The script was not started as root. |
 | `products-invalid` | The new `products.yml` does not load, or the publisher user cannot read the new code (the state folder must be `0711`). |
-| `ref-invalid` | The bundle does not hold exactly one `refs/tags/vX.Y.Z`. |
+| `ref-invalid` | The bundle does not hold exactly one `refs/tags/vX.Y.Z` or `refs/tags/vX.Y.Z-rc.N`. |
 | `rolled-back` | As above. |
 | `signature-invalid` | The tag is unsigned or not signed by the key in `allowed_signers`. |
 | `state-invalid` | The state folder, the manifest, a backup or the marker is wrong, or an earlier deploy did not finish. |
 | `step-failed` | A command failed, such as `git`, or an unexpected error. |
-| `tag-invalid` | A lightweight tag, a signed name that differs from the ref, or a name that is not `vX.Y.Z`. |
+| `tag-invalid` | A lightweight tag, a signed name that differs from the ref, or a release candidate sent to a host whose `accept` is `final`. |
 | `target-invalid` | A file the deploy would replace is not a regular file. |
 | `tree-invalid` | The commit holds a link, a missing required file, a stray unit file, or a file over the size limits. |
 | `usage` | A wrong local command, or a rollback with no backup. |
@@ -675,11 +740,11 @@ Run them as root. Each takes the lock of a deploy, so a command and a deploy nev
 
 | Command | Use |
 |---|---|
-| `php-pkg-publisher-deploy rollback` | Undo the last deploy, or finish undoing one that did not end. It bans that version, so a replay of its tag is refused, and uses up its backup, so a second rollback goes one deploy further back. The 5 newest backups are kept. |
-| `php-pkg-publisher-deploy allow v<version>` | Lift the ban on a version that was rolled back. |
-| `php-pkg-publisher-deploy check` | Compare the host with the last deploy: the hash, owner and mode of every file it wrote, the immutable flag, the folder above the docroot, the two links, every entry in the docroot and the code, and the keyring packages. It prints one `FAIL:` line for each difference and exits 1, or prints `DEPLOY CHECK PASSED`. The hourly timer runs it, and a failure is alerted. While a deploy runs it prints that it skipped and exits 0. |
-| `php-pkg-publisher-deploy record <keyring-file>` | Record the hash of a keyring package you placed in `<docroot>/keyring`, owned by root and writable by no one else. The flag on `<docroot>` does not stop entries inside `keyring/`, so the check would report an unrecorded file. |
-| `php-pkg-publisher-deploy forget <keyring-file>` | Drop that record, after you removed the file. |
+| `php-pkg-publisher-<instance>-deploy rollback` | Undo the last deploy, or finish undoing one that did not end. It bans that version, so a replay of its tag is refused, and uses up its backup, so a second rollback goes one deploy further back. The 5 newest backups are kept. |
+| `php-pkg-publisher-<instance>-deploy allow v<version>` | Lift the ban on a version that was rolled back. |
+| `php-pkg-publisher-<instance>-deploy check` | Compare the host with the last deploy: the hash, owner and mode of every file it wrote, the immutable flag, the folder above the docroot, the two links, every entry in the docroot and the code, and the keyring packages. It prints one `FAIL:` line for each difference and exits 1, or prints `DEPLOY CHECK PASSED`. The hourly timer runs it, and a failure is alerted. While a deploy runs it prints that it skipped and exits 0. |
+| `php-pkg-publisher-<instance>-deploy record <keyring-file>` | Record the hash of a keyring package you placed in `<docroot>/keyring`, owned by root and writable by no one else. The flag on `<docroot>` does not stop entries inside `keyring/`, so the check would report an unrecorded file. |
+| `php-pkg-publisher-<instance>-deploy forget <keyring-file>` | Drop that record, after you removed the file. |
 
 ### A deploy that did not finish
 
@@ -690,12 +755,12 @@ were stopped for the deploy, and `rollback` starts only what it found running, s
 again by hand once it has finished:
 
 ```sh
-php-pkg-publisher-deploy rollback
-systemctl start php-pkg-publisher.path php-pkg-publisher.timer php-pkg-publisher-watch.timer php-pkg-publisher-deploy-check.timer
+php-pkg-publisher-<instance>-deploy rollback
+systemctl start php-pkg-publisher-<instance>.path php-pkg-publisher-<instance>.timer php-pkg-publisher-<instance>-watch.timer php-pkg-publisher-<instance>-deploy-check.timer
 ```
 
 `rollback` bans the version it undid, so the same tag is refused with `version-denied` when the
-job runs again. Run `php-pkg-publisher-deploy allow v<version>` first, or deploy a newer tag.
+job runs again. Run `php-pkg-publisher-<instance>-deploy allow v<version>` first, or deploy a newer tag.
 
 ### Deploying by hand
 
@@ -704,7 +769,7 @@ its bundle in a checkout and give it to the script as root. Every check of the s
 
 ```sh
 git bundle create <bundle-file> refs/tags/<tag>
-/usr/local/sbin/php-pkg-publisher-deploy < <bundle-file>
+/usr/local/sbin/php-pkg-publisher-<instance>-deploy < <bundle-file>
 ```
 
 ### Changing the release key

@@ -14,7 +14,10 @@ from typing import Literal
 from publisher.tools import SEARCH_PATH, Tools, run
 
 KeyState = Literal["valid", "expired", "primary-expired", "revoked"]
-LONG_AGO = "20240101T000000"
+# The trailing "!" freezes gpg's fake clock. Without it each gpg process restarts the clock at this
+# time and lets it run, so a slow key generation stamps the master key a second ahead of the next
+# process, which then refuses the subkey ("created in the future").
+LONG_AGO = "20240101T000000!"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

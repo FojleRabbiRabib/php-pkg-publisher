@@ -74,16 +74,25 @@ def test_an_unreleased_heading_in_any_letter_case_is_checked(heading: str) -> No
         "v1.02.3",
         "v1.2.03",
         "v1.2.3-rc1",
+        "v1.2.3-rc.0",
+        "v1.2.3-rc.01",
+        "v1.2.3-rc.",
+        "v1.2.3-rc.1.2",
+        "v1.2.3-RC.1",
+        "v1.2.3-beta.1",
+        "v1.2.3+rc.1",
+        "v01.2.3-rc.1",
         "V1.2.3",
         "v1.2.3\n",
+        "v1.2.3-rc.1\n",
     ],
 )
-def test_a_tag_that_is_not_a_final_tag_is_refused(tag: str) -> None:
-    with pytest.raises(ReleaseNotesError, match="not a final tag"):
+def test_a_tag_that_is_neither_a_release_nor_a_release_candidate_is_refused(tag: str) -> None:
+    with pytest.raises(ReleaseNotesError, match=r"is not vX\.Y\.Z or vX\.Y\.Z-rc\.N"):
         notes(GOOD, tag)
 
 
-def test_the_tag_rule_is_the_publishers_final_tag_rule() -> None:
+def test_the_final_tag_rule_is_the_publishers_final_tag_rule() -> None:
     for tag in (
         "v1.2.3",
         "v0.0.0",
@@ -92,9 +101,27 @@ def test_the_tag_rule_is_the_publishers_final_tag_rule() -> None:
         "v1.02.3",
         "v1.2",
         "v1.2.3-rc1",
+        "v1.2.3-rc.1",
         "1.2.3",
     ):
-        assert bool(release_notes.TAG.fullmatch(tag)) == bool(config.FINAL_TAG.fullmatch(tag)), tag
+        found = release_notes.TAG.fullmatch(tag)
+        final = found is not None and found.group(2) is None
+        assert final == bool(config.FINAL_TAG.fullmatch(tag)), tag
+
+
+def test_a_release_candidate_takes_its_notes_from_unreleased_and_needs_entries() -> None:
+    text = "## [Unreleased]\n\n### Added\n\n- the new thing\n\n## [1.0.0] - 2026-01-02\n\n- old\n"
+    assert notes(text, "v1.1.0-rc.1") == "### Added\n\n- the new thing\n"
+    assert notes(text, "v1.1.0-rc.12") == notes(text, "v1.1.0-rc.1")
+    # nothing under [Unreleased], or no such section: there is nothing to try
+    for empty in ("## [Unreleased]\n\n### Added\n\n## [1.0.0] - 2026-01-02\n\n- old\n", GOOD):
+        with pytest.raises(ReleaseNotesError, match="needs entries under"):
+            notes(empty, "v1.1.0-rc.1")
+    with pytest.raises(ReleaseNotesError, match="needs entries under"):
+        notes("## [1.0.0] - 2026-01-02\n\n- old\n", "v1.1.0-rc.1")
+    # a section of the final version does not matter to a candidate, and does not stand in
+    with pytest.raises(ReleaseNotesError, match="needs entries under"):
+        notes("## [Unreleased]\n\n## [1.1.0] - 2026-01-02\n\n- x\n", "v1.1.0-rc.1")
 
 
 def test_a_missing_section_is_refused() -> None:

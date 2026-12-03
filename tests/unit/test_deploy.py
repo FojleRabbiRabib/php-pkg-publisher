@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import os
@@ -32,6 +33,7 @@ TREE: Final = {
     "products.yml": b"products: []\n",
     "web/docroot.htaccess": b"# rules one\n",
     "web/sync.php": b"<?php // one\n",
+    "web/sync-settings.php": b"<?php return []; // one\n",
     "deploy/pkg_deploy.py": b"# the deploy script, one\n",
     "deploy/systemd/php-pkg-publisher.service": b"[Service]\n",
     "deploy/systemd/php-pkg-publisher.timer": b"[Timer]\n",
@@ -52,6 +54,7 @@ class FakeHost:
 
     active: set[str] = field(default_factory=set)
     calls: list[str] = field(default_factory=list)
+    users: list[str] = field(default_factory=list)
     flag: bool = True
     valid: bool = True
     validated: bytes = b""
@@ -74,8 +77,9 @@ class FakeHost:
         self.calls.append(f"chattr {'+' if on else '-'}i")
         self.flag = on
 
-    def products_valid(self, publisher_dir: Path, products: Path) -> bool:
+    def products_valid(self, publisher_dir: Path, products: Path, user: str) -> bool:
         self.calls.append("validate")
+        self.users.append(user)
         self.validated = products.read_bytes()
         return self.valid
 
@@ -99,6 +103,8 @@ class Site:
 def site(tmp_path: Path, keys: dict[str, Path]) -> Site:
     docroot = tmp_path / "home" / "docroot"
     layout = Layout(
+        instance="alpha",
+        accept="final",
         docroot=docroot,
         site_root=tmp_path / "srv",
         code_dir=tmp_path / "opt",
@@ -106,7 +112,7 @@ def site(tmp_path: Path, keys: dict[str, Path]) -> Site:
         units_dir=tmp_path / "units",
         config_dir=tmp_path / "config",
         state_dir=tmp_path / "state",
-        self_path=tmp_path / "sbin" / "php-pkg-publisher-deploy",
+        self_path=tmp_path / "sbin" / "php-pkg-publisher-alpha-deploy",
         owner=(os.geteuid(), os.getegid()),
     )
     for folder in (docroot / "keyring", layout.config_dir, layout.backups, layout.etc_dir):
@@ -122,7 +128,9 @@ def site(tmp_path: Path, keys: dict[str, Path]) -> Site:
         closed.chmod(0o755 if closed.is_dir() else 0o644)
     (docroot / "apt").symlink_to(layout.site_root / "current" / "apt")
     (docroot / "rpm").symlink_to(layout.site_root / "current" / "rpm")
-    return Site(layout=layout, host=FakeHost(active={"php-pkg-publisher.path"}), root=tmp_path)
+    return Site(
+        layout=layout, host=FakeHost(active={"php-pkg-publisher-alpha.path"}), root=tmp_path
+    )
 
 
 def _second(files: dict[str, bytes]) -> dict[str, bytes]:
@@ -139,16 +147,181 @@ def test_a_signed_tag_installs_the_known_files_and_records_them(
     layout = site.layout
     assert site.read("opt/publisher/__main__.py") == b"print('one')\n"
     assert site.read("etc/products.yml") == b"products: []\n"
-    assert site.read("units/php-pkg-publisher.timer") == b"[Timer]\n"
+    assert site.read("units/php-pkg-publisher-alpha.timer") == b"[Timer]\n"
     assert site.read("home/docroot/.htaccess") == b"# rules one\n"
     assert site.read("home/docroot/sync.php") == b"<?php // one\n"
+    assert site.read("home/docroot/sync-settings.php") == b"<?php return []; // one\n"
     assert layout.self_path.read_bytes() == b"# the deploy script, one\n"
     assert stat.S_IMODE(layout.self_path.stat().st_mode) == 0o755
     assert stat.S_IMODE((layout.code_dir / "publisher" / "__main__.py").stat().st_mode) == 0o644
     manifest = json.loads(layout.manifest.read_text(encoding="utf-8"))
     assert manifest["version"] == "v1.0.0"
-    assert len(manifest["files"]) == 9
+    assert len(manifest["files"]) == 10
     assert site.deployer.check() == []
+
+
+def test_the_units_and_the_settings_file_get_this_instances_names_and_site_folder(
+    site: Site, keys: dict[str, Path], tmp_path: Path
+) -> None:
+    tree = {
+        **TREE,
+        "deploy/systemd/php-pkg-publisher.service": (
+            b"User=php-pkg-publisher\nReadWritePaths=/srv/pkg/site /var/lib/php-pkg-publisher\n"
+            b"OnFailure=php-pkg-publisher-notify@%n.service\n"
+        ),
+        "deploy/systemd/php-pkg-publisher-notify@.service": b"[Service]\n",
+        "web/sync-settings.php": b"<?php return ['/etc/php-pkg-publisher-webhook/secret'];\n",
+    }
+    site.deployer.deploy(signed_bundle(tmp_path, keys, tree, "v1.0.0"))
+    unit = site.read("units/php-pkg-publisher-alpha.service").decode("utf-8")
+    assert unit == (
+        "User=php-pkg-publisher-alpha\n"
+        f"ReadWritePaths={site.layout.site_root} /var/lib/php-pkg-publisher-alpha\n"
+        "OnFailure=php-pkg-publisher-alpha-notify@%n.service\n"
+    )
+    assert (site.root / "units" / "php-pkg-publisher-alpha-notify@.service").is_file()
+    assert not (site.root / "units" / "php-pkg-publisher.service").exists()
+    assert site.read("home/docroot/sync-settings.php") == (
+        b"<?php return ['/etc/php-pkg-publisher-alpha-webhook/secret'];\n"
+    )
+    # the code and the deploy script are copied as they are
+    assert site.read("opt/publisher/__main__.py") == TREE["publisher/__main__.py"]
+    assert site.deployer.check() == []
+
+
+def test_an_instance_writes_and_restores_only_its_own_unit_files(site: Site) -> None:
+    folder = site.layout.units_dir
+    for name, writable in {
+        "php-pkg-publisher-alpha.service": True,
+        "php-pkg-publisher-alpha-watch.timer": True,
+        "php-pkg-publisher-alpha-notify@.service": True,
+        "php-pkg-publisher-alphabet.service": False,
+        "php-pkg-publisher-beta.service": False,
+        "php-pkg-publisher.service": False,
+    }.items():
+        assert site.deployer._writable_place(folder / name) is writable, name
+
+
+def test_a_unit_file_that_would_land_in_another_instances_names_is_refused_when_read(
+    site: Site, keys: dict[str, Path], tmp_path: Path
+) -> None:
+    """`php-pkg-publisherb.service` would become `php-pkg-publisher-alphab.service`."""
+    tree = {**TREE, "deploy/systemd/php-pkg-publisherb.service": b"[Service]\n"}
+    with pytest.raises(Refused, match="tree-invalid") as caught:
+        site.deployer.deploy(signed_bundle(tmp_path, keys, tree, "v1.0.0"))
+    assert "not a unit file" in caught.value.detail
+    assert not site.layout.manifest.exists()
+
+
+@pytest.mark.parametrize(
+    "name", ["", "Alpha", "1alpha", "al-pha", "al_pha", "a" * 15, "alpha.", "../x", "alpha\n"]
+)
+def test_an_instance_name_that_does_not_fit_a_user_name_is_refused(name: str) -> None:
+    with pytest.raises(Refused, match="config-invalid"):
+        Layout.at_host(name, Path("/a"), Path("/b"), "final")
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "php-pkg-publisher-deploy",
+        "php-pkg-publisher-Al-deploy",
+        "php-pkg-publisher-a-b-deploy",
+        f"php-pkg-publisher-{'a' * 15}-deploy",
+        "pkg_deploy.py",
+    ],
+)
+def test_root_running_a_script_whose_name_names_no_instance_is_refused(
+    script: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(sys, "argv", [f"/usr/local/sbin/{script}"])
+    logged: list[str] = []
+    assert pkg_deploy.main(log=logged.append) == pkg_deploy.EXIT_REFUSED
+    assert capsys.readouterr().err == "refused: config-invalid\n"
+    assert "does not name an instance" in "".join(logged)
+
+
+def test_a_release_candidate_sorts_before_its_final_release_and_after_the_one_before() -> None:
+    order = [
+        "v1.1.0",
+        "v1.2.0-rc.1",
+        "v1.2.0-rc.2",
+        "v1.2.0-rc.10",
+        "v1.2.0",
+        "v1.2.1-rc.1",
+        "v1.2.1",
+        "v2.0.0-rc.1",
+    ]
+    versions = [pkg_deploy.parse_version(name) for name in order]
+    assert versions == sorted(versions)
+    assert len(set(versions)) == len(order)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("v1.2.0-rc.0", "v1.2.0-rc.01", "v1.2.0-rc", "v1.2.0-rc.", "v1.2.0-beta.1"),
+        *("v1.2.0-rc.1-x", "v1.2.0-RC.1", "v1.2.0+rc.1", "v01.2.0-rc.1", "1.2.0-rc.1"),
+        "v1.2.0-rc.1\n",
+    ],
+)
+def test_a_name_that_is_not_a_release_or_a_release_candidate_is_not_a_version(name: str) -> None:
+    with pytest.raises(Refused, match="tag-invalid"):
+        pkg_deploy.parse_version(name)
+
+
+def test_a_host_that_takes_candidates_installs_one_and_then_the_final_release(
+    site: Site, keys: dict[str, Path], tmp_path: Path
+) -> None:
+    candidates = dataclasses.replace(site.layout, accept="candidate")
+    deployer = Deployer(candidates, site.host, site.log.append)
+    assert deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.0-rc.1")) == "v1.0.0-rc.1"
+    assert deployer.deploy(signed_bundle(tmp_path, keys, _second(TREE), "v1.0.0-rc.2")) == (
+        "v1.0.0-rc.2"
+    )
+    assert deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.0")) == "v1.0.0"
+    # a candidate of a release that is already installed is older than it
+    with pytest.raises(Refused, match="version-older"):
+        deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.0-rc.3"))
+    assert deployer.check() == []
+
+
+def test_a_host_that_takes_final_tags_refuses_a_candidate_and_changes_nothing(
+    site: Site, keys: dict[str, Path], tmp_path: Path
+) -> None:
+    assert site.layout.accept == "final"
+    site.host.calls.clear()
+    with pytest.raises(Refused, match="tag-invalid") as caught:
+        site.deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.0-rc.1"))
+    assert "takes final tags" in caught.value.detail
+    assert site.host.calls == []
+    assert not site.layout.manifest.exists()
+    site.deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.0"))
+    # once a final release is installed, its own candidate is refused for the host's kind first
+    with pytest.raises(Refused, match="tag-invalid"):
+        site.deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.1-rc.1"))
+
+
+def test_rollback_of_a_candidate_names_its_backup_and_bans_the_candidate(
+    site: Site, keys: dict[str, Path], tmp_path: Path
+) -> None:
+    candidates = dataclasses.replace(site.layout, accept="candidate")
+    deployer = Deployer(candidates, site.host, site.log.append)
+    bundle = signed_bundle(tmp_path, keys, TREE, "v1.0.0-rc.1")
+    deployer.deploy(bundle)
+    assert pkg_deploy.BACKUP_NAME.fullmatch("000001-v1.0.0-rc.1")
+    assert deployer.rollback() == "000001-v1.0.0-rc.1"
+    assert json.loads(candidates.denied.read_text(encoding="utf-8")) == ["v1.0.0-rc.1"]
+    with pytest.raises(Refused, match="version-denied"):
+        deployer.deploy(bundle)
+    deployer.allow("v1.0.0-rc.1")
+    assert deployer.deploy(bundle) == "v1.0.0-rc.1"
+
+
+def test_the_longest_instance_name_makes_a_user_name_of_32_characters() -> None:
+    layout = Layout.at_host("a" * 14, Path("/a"), Path("/b"), "final")
+    assert len(layout.publisher_user) == 32
 
 
 def test_the_units_stop_before_the_files_change_and_start_again_after(
@@ -157,12 +330,13 @@ def test_the_units_stop_before_the_files_change_and_start_again_after(
     site.deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.0"))
     assert site.host.calls == [
         "validate",
-        "systemctl stop php-pkg-publisher.path",
+        "systemctl stop php-pkg-publisher-alpha.path",
         "chattr -i",
         "chattr +i",
         "systemctl daemon-reload",
-        "systemctl start php-pkg-publisher.path",
+        "systemctl start php-pkg-publisher-alpha.path",
     ]
+    assert site.host.users == ["php-pkg-publisher-alpha"]
     assert site.host.flag is True
 
 
@@ -352,6 +526,8 @@ def test_a_tree_with_a_link_a_missing_file_or_a_stray_unit_is_refused(
 ) -> None:
     without = {name: data for name, data in TREE.items() if name != "web/sync.php"}
     assert _refusal(site, signed_bundle(tmp_path, keys, without, "v1.0.0")) == "tree-invalid"
+    no_settings = {name: data for name, data in TREE.items() if name != "web/sync-settings.php"}
+    assert _refusal(site, signed_bundle(tmp_path, keys, no_settings, "v1.0.3")) == "tree-invalid"
     stray = {**TREE, "deploy/systemd/evil.service": b"[Service]\n"}
     assert _refusal(site, signed_bundle(tmp_path, keys, stray, "v1.0.1")) == "tree-invalid"
     linked = tmp_path / "linked"
@@ -410,7 +586,7 @@ def test_a_failed_step_puts_the_old_files_and_the_manifest_back(
     # the units were started again after the restore, and no marker of an unfinished deploy stays
     assert site.host.calls[-2:] == [
         "systemctl daemon-reload",
-        "systemctl start php-pkg-publisher.path",
+        "systemctl start php-pkg-publisher-alpha.path",
     ]
     assert not site.layout.pending.exists()
 
@@ -524,13 +700,13 @@ def test_a_second_rollback_goes_one_deploy_further_back(
 def test_a_stop_that_fails_mid_way_starts_again_what_was_stopped(
     site: Site, keys: dict[str, Path], tmp_path: Path
 ) -> None:
-    site.host.active = {"php-pkg-publisher.path", "php-pkg-publisher.timer"}
-    site.host.fail_on = "stop php-pkg-publisher.timer"
+    site.host.active = {"php-pkg-publisher-alpha.path", "php-pkg-publisher-alpha.timer"}
+    site.host.fail_on = "stop php-pkg-publisher-alpha.timer"
     site.host.calls.clear()
     with pytest.raises(pkg_deploy.RolledBack):
         site.deployer.deploy(signed_bundle(tmp_path, keys, TREE, "v1.0.0"))
-    assert "systemctl start php-pkg-publisher.path" in site.host.calls
-    assert "systemctl start php-pkg-publisher.timer" in site.host.calls
+    assert "systemctl start php-pkg-publisher-alpha.path" in site.host.calls
+    assert "systemctl start php-pkg-publisher-alpha.timer" in site.host.calls
     assert site.host.calls[-1].startswith("systemctl start")
     assert not site.layout.pending.exists()
     assert not site.layout.manifest.exists()
@@ -573,6 +749,8 @@ def test_only_the_newest_backups_are_kept(
         (lambda s: (s.layout.docroot / "sync.php").write_bytes(b"x"), "content changed"),
         (lambda s: (s.layout.docroot / "sync.php").chmod(0o666), "mode changed"),
         (lambda s: (s.layout.docroot / "sync.php").unlink(), "missing"),
+        (lambda s: (s.layout.docroot / "sync-settings.php").write_bytes(b"x"), "content changed"),
+        (lambda s: (s.layout.docroot / "sync-settings.php").unlink(), "missing"),
         (lambda s: (s.layout.docroot / "evil.php").write_bytes(b"x"), "unknown entry"),
         (lambda s: setattr(s.host, "flag", False), "not immutable"),
         (lambda s: s.layout.docroot.parent.chmod(0o777), "above the docroot"),
@@ -643,26 +821,42 @@ def test_the_settings_file_is_strict(tmp_path: Path) -> None:
     config.mkdir()
     config.chmod(0o755)
     path = config / "deploy.conf"
-    path.write_text("# a comment\ndocroot=/a/b\nsite_root=/c\n", encoding="utf-8")
+    path.write_text("# a comment\ndocroot=/a/b\nsite_root=/c\naccept=candidate\n", encoding="utf-8")
     path.chmod(0o644)
-    loaded = Layout.load(config)
-    assert (loaded.docroot, loaded.site_root) == (Path("/a/b"), Path("/c"))
+    loaded = Layout.read("alpha", config)
+    assert (loaded.docroot, loaded.site_root, loaded.accept) == (
+        Path("/a/b"),
+        Path("/c"),
+        "candidate",
+    )
+    assert (loaded.code_dir, loaded.state_dir, loaded.config_dir) == (
+        Path("/opt/php-pkg-publisher-alpha"),
+        Path("/var/lib/php-pkg-publisher-alpha-deploy"),
+        config,
+    )
     for text in (
         "docroot=/a/b\n",
-        "docroot=/a/b\nsite_root=/c\nextra=/d\n",
-        "docroot=/a/b\ndocroot=/a/c\nsite_root=/c\n",
-        "docroot=a/b\nsite_root=/c\n",
-        "docroot=/a/../b\nsite_root=/c\n",
-        "docroot=/a/b/\nsite_root=/c\n",
-        "docroot=/\nsite_root=/c\n",
+        # no `accept` line: there is no default
+        "docroot=/a/b\nsite_root=/c\n",
+        "docroot=/a/b\nsite_root=/c\naccept=any\n",
+        "docroot=/a/b\nsite_root=/c\naccept=\n",
+        "docroot=/a/b\nsite_root=/c\naccept=final\naccept=final\n",
+        "docroot=/a/b\nsite_root=/c\naccept=/final\n",
+        "docroot=/a/b\nsite_root=/c\naccept=final\nextra=/d\n",
+        "docroot=/a/b\ndocroot=/a/c\nsite_root=/c\naccept=final\n",
+        "docroot=a/b\nsite_root=/c\naccept=final\n",
+        "docroot=/a/../b\nsite_root=/c\naccept=final\n",
+        "docroot=/a/b/\nsite_root=/c\naccept=final\n",
+        "docroot=/\nsite_root=/c\naccept=final\n",
+        "docroot=final\nsite_root=/c\naccept=final\n",
     ):
         path.write_text(text, encoding="utf-8")
         with pytest.raises(Refused, match="config-invalid"):
-            Layout.load(config)
-    path.write_text("docroot=/a/b\nsite_root=/c\n", encoding="utf-8")
+            Layout.read("alpha", config)
+    path.write_text("docroot=/a/b\nsite_root=/c\naccept=final\n", encoding="utf-8")
     path.chmod(0o666)
     with pytest.raises(Refused, match="config-invalid"):
-        Layout.load(config)
+        Layout.read("alpha", config)
 
 
 def test_what_leaves_the_host_is_one_fixed_code(
@@ -835,7 +1029,7 @@ def test_an_unexpected_error_prints_a_fixed_code_not_a_traceback(
 
 def test_the_installed_file_runs_by_itself_and_prints_only_a_fixed_code(tmp_path: Path) -> None:
     """Run as the forced command is: the file itself, no arguments, no module import."""
-    installed = tmp_path / "php-pkg-publisher-deploy"
+    installed = tmp_path / "php-pkg-publisher-alpha-deploy"
     shutil.copy(ROOT / "deploy" / "pkg_deploy.py", installed)
     installed.chmod(0o755)
     done = subprocess.run(  # noqa: S603
@@ -887,5 +1081,5 @@ def test_the_real_host_reads_the_flag_and_loads_products_as_the_publisher_user(
     good.write_bytes((ROOT / "products.yml").read_bytes())
     bad = tmp_path / "bad.yml"
     bad.write_bytes(b"products: nonsense\n")
-    assert host.products_valid(stage / "publisher", good) is True
-    assert host.products_valid(stage / "publisher", bad) is False
+    assert host.products_valid(stage / "publisher", good, "php-pkg-publisher-alpha") is True
+    assert host.products_valid(stage / "publisher", bad, "php-pkg-publisher-alpha") is False
