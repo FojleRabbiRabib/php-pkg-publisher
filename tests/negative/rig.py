@@ -269,6 +269,7 @@ class Rig:
         for name in ("state", "cache", "trust", "work", "lock", "nudge"):
             (root / name).mkdir(mode=0o700)
         (root / "site").mkdir(mode=0o755)
+        (root / "site").chmod(0o755)  # the operator's 0755, whatever umask the tests run under
         self.settings = Settings(
             source=root / "publisher.yml",
             products=root / "products.yml",

@@ -448,6 +448,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The test fixtures took the modes of the site root and the packaging tree from the ambient
+  umask, so under a `0077` shell the whole battery failed: `dpkg-deb` refused every test deb and
+  the publisher's own web-server guard rejected every fixture site. Those fixtures now set the
+  modes the runbook and a real packaging tree have, explicitly; the battery passes under any
+  umask.
 - The runbook's check of the webhook secret counted a line ending at the end, so a 15-character
   secret written with a newline passed it while the receiver, which drops that line ending,
   refused every delivery with a server error. The check now counts the secret as the receiver

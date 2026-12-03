@@ -304,6 +304,7 @@ def test_the_site_layout_the_rollback_and_rotation_steps_describe_is_the_codes(
 ) -> None:
     root = tmp_path / "site"
     root.mkdir(mode=0o755)
+    root.chmod(0o755)  # the operator's 0755, whatever umask the tests run under
     site = generation.open_site(root)
     assert site.manifests == root / "generations"
     assert site.versions == root / "versions"

@@ -173,11 +173,15 @@ def stop_agent(key: Key) -> None:
 def build_deb(tools: Tools, root: Path, *, package: str, version: str, architecture: str) -> bytes:
     tree = root / f"deb-{package}-{architecture}"
     (tree / "DEBIAN").mkdir(parents=True)
-    (tree / "DEBIAN" / "control").write_text(
+    tree.chmod(0o755)  # the modes a real packaging tree has, whatever umask the tests run under
+    (tree / "DEBIAN").chmod(0o755)  # dpkg-deb refuses a control directory tighter than 0755
+    control = tree / "DEBIAN" / "control"
+    control.write_text(
         f"Package: {package}\nVersion: {version}\nArchitecture: {architecture}\n"
         "Maintainer: Test <test@example.invalid>\nDescription: test package\n",
         encoding="utf-8",
     )
+    control.chmod(0o644)
     out = root / f"{package}-{architecture}.deb"
     built = run([tools.dpkg_deb, "--build", "--root-owner-group", tree, out], home=root)
     assert built.code == 0, built.stderr
