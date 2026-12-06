@@ -587,10 +587,10 @@ public site and fails, and sends a chat message, when:
   with the exact GitHub Releases URL of a product in `products.yml`, or no package is listed.
 
 The pin file holds the primary fingerprint, which does not change when a signing subkey rotates:
-edit it only with a new master key, in the same change as its keyring release. Until the key
-ceremony it holds a placeholder, and the watch fails on it by design. The workflow is started by
-hand (Actions, `Platform watch`) until the site is live; the weekly schedule is added at the
-cutover. To run it from a checkout, which needs `gpg`, `gpgv` and `dpkg-deb`:
+edit it only with a new master key, in the same change as its keyring release. A placeholder in
+it fails the watch. The workflow is started by hand (Actions, `Platform watch`) until the site is
+live; the weekly schedule is added at the cutover. To run it from a checkout, which needs `gpg`,
+`gpgv` and `dpkg-deb`:
 
 ```sh
 PYTHONPATH=. python3 tools/platform_watch.py --site https://pkg.rabib.me \

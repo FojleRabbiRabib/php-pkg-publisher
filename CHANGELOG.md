@@ -445,6 +445,11 @@ All notable changes to this project are documented here. The format follows
 - The key rotation step now says to switch to the new subkey at least 21 days before the old one
   expires, not 14: the publisher refuses a subkey with 14 days or fewer left, so 14 days left no
   margin.
+- The primary key fingerprint is published (`docs`): the pin file, the README and the install
+  guide (twice) hold the fingerprint of the production master key instead of the placeholder. The
+  tests that required a placeholder now tie all four places to the one value, and the install guide
+  test accepts no other fingerprint in the guide. The outside watch still refuses a placeholder in
+  its pin file. The weekly schedule of the watch waits for the cutover.
 
 ### Fixed
 

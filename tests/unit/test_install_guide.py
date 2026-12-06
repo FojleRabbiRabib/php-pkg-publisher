@@ -20,6 +20,11 @@ def _block(family: str, *, containing: str) -> str:
     return found
 
 
+def _pin() -> str:
+    """The published primary key fingerprint, from the pin file the outside watch reads."""
+    return (GUIDE.parents[1] / "deploy" / "primary-fingerprint.txt").read_text("utf-8").strip()
+
+
 def test_the_apt_sources_file_in_the_guide_is_the_one_setup_sh_writes() -> None:
     block = _block("apt", containing="Types: deb")
     written = block.split("<<'EOF'\n")[1].split("EOF\n")[0]
@@ -63,11 +68,11 @@ def _guide_text() -> str:
     return " ".join(GUIDE.read_text(encoding="utf-8").split())
 
 
-def test_the_guide_describes_the_setup_script_as_it_behaves() -> None:
+def test_the_guide_describes_the_setup_script_and_gives_it_the_published_fingerprint() -> None:
     script = (GUIDE.parents[1] / "setup.sh").read_text(encoding="utf-8")
     text = _guide_text()
     assert "--fingerprint" in script
-    assert "sh setup.sh --fingerprint <fingerprint published with the key ceremony>" in text
+    assert f"sh setup.sh --fingerprint {_pin()}" in text
     assert "stops, before the keyring package is installed, imported or written" in text
     assert "a missing gpg is installed from your distribution first" in text
     assert "the keyring package stays installed" in text
@@ -110,10 +115,7 @@ def test_the_dnf_removal_block_takes_the_imported_key_out_of_rpm() -> None:
     assert block.index("--show-keys") < block.index("dnf remove")
 
 
-def test_the_guide_uses_one_placeholder_for_the_extension_and_one_for_the_fingerprint() -> None:
+def test_the_guide_has_one_placeholder_and_no_fingerprint_but_the_pin_twice() -> None:
     text = GUIDE.read_text(encoding="utf-8")
-    assert set(re.findall(r"<[a-z][a-z -]*>", text)) <= {
-        "<extension>",
-        "<fingerprint published with the key ceremony>",
-    }
-    assert not re.search(r"\b[0-9A-F]{40}\b", text), "a real fingerprint must not be in the guide"
+    assert set(re.findall(r"<[a-z][a-z -]*>", text)) <= {"<extension>"}
+    assert re.findall(r"\b[0-9A-F]{40}\b", text) == [_pin(), _pin()]

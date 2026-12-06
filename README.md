@@ -25,10 +25,10 @@ empty until the first product ships.
 This is the fingerprint of the repository's primary key, published here and in the release
 notes so that a client can compare it with the one its keyring package installs. The
 [install guide](docs/installation.md) shows how, and `setup.sh --fingerprint` stops when the
-key differs. Until the repository is live the line below is a placeholder:
+key differs:
 
 ```text
-<fingerprint published with the key ceremony>
+1CD12591CBFE60B82CE53A9C0A24DBAFBADDD2CE
 ```
 
 ## How it will work

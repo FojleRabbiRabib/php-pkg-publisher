@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import re
 import subprocess
 import time
 from collections.abc import Callable, Iterator
@@ -360,9 +361,16 @@ def test_the_workflow_runs_this_script_with_the_committed_pin_and_the_chat_secre
     assert "permissions:\n  contents: read\n" in text
 
 
-def test_the_committed_pin_is_a_placeholder_and_a_placeholder_is_refused() -> None:
+def test_a_placeholder_pin_is_refused_and_the_committed_pin_is_a_fingerprint(
+    tmp_path: Path,
+) -> None:
+    placeholder = tmp_path / "pin"
+    placeholder.write_text("<fingerprint published with the key ceremony>\n", encoding="utf-8")
     with pytest.raises(WatchError, match="does not hold a primary key fingerprint"):
-        read_pin(ROOT / "deploy" / "primary-fingerprint.txt")
+        read_pin(placeholder)
+    committed = ROOT / "deploy" / "primary-fingerprint.txt"
+    assert re.fullmatch(r"[0-9A-F]{40}", read_pin(committed))
+    assert read_pin(committed) == committed.read_text(encoding="utf-8").strip()
 
 
 def test_a_real_fingerprint_is_the_pin(tmp_path: Path) -> None:
