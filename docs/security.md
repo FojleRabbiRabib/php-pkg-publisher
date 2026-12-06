@@ -125,6 +125,13 @@ the channel does and does not allow.
   so publishing then falls back to the daily run, up to a day late. A forged request cannot start
   a run on its own: the delivery must carry a valid signature. When
   the table of counters is full, the throttle lets requests through instead of refusing them.
+- **The cosign bundle relies on ECDSA P-256.** The keyless certificate in a bundle holds a P-256
+  key (checked on a real release bundle), and the offline check trusts Sigstore's root. In
+  December 2026 Anthropic and OpenAI said their researchers had found weaknesses in some
+  cryptography that protects the internet, without naming the algorithms. If P-256 turns out to be
+  affected, step 1 of the trust chain is only as strong as the move Sigstore makes. The publisher
+  takes a new trusted root through `cosign initialize` and has no other control over this. SHA-256
+  and the RSA 4096 keys are not named in those statements.
 - **Package bytes never come from the repository host.** Every download is redirected to the
   matching GitHub release asset, so the host cannot alter a package without also forging its
   hash in signed metadata.

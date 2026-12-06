@@ -289,6 +289,15 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    and the answers stay the same after a new generation is published. The redirects under `/pool`
    are not protected: they point at assets that GitHub serves in public anyway.
 
+   Leave one file open: `/apt/dists/stable/InRelease`. The hourly watch reads it with no login, and
+   behind a login it alerts `served-unreadable` ("the public site answered 401") every hour. The
+   file is signed metadata that anyone may read. In OpenLiteSpeed add a context for exactly that
+   path and no realm: `context exp:^/apt/dists/stable/InRelease$`, with `location` set to the file
+   and `allowBrowse 1`. A context named by the plain path did not take effect (measured: it still
+   answered 401), and the regular-expression form answers 200 while `Release.gpg`, `/apt/` and
+   `/rpm/` still answer 401. A panel may rewrite the vhost file: check this answer after any panel
+   action.
+
 7. Set up the deploy: the user the release workflow logs in as, its locked key, the one sudo line,
    the files the script reads, and the script itself, which is the only file you copy by hand.
    `<deploy-public-key>` is the public half of a new key pair made for this alone (see "Deploying a
