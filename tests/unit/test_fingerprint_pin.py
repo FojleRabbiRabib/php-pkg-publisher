@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Final
 
 ROOT: Final = Path(__file__).resolve().parents[2]
-PLACEHOLDER: Final = "<fingerprint published with the key ceremony>"
 FENCE: Final = re.compile(r"```text\n(.*?)\n```", re.DOTALL)
 
 
@@ -28,8 +27,8 @@ def _section(text: str, heading: str) -> str:
     return str(body)
 
 
-def test_the_pin_is_the_placeholder_or_forty_uppercase_hexadecimal_digits() -> None:
-    assert _pin() == PLACEHOLDER or re.fullmatch(r"[0-9A-F]{40}", _pin())
+def test_the_pin_is_forty_uppercase_hexadecimal_digits() -> None:
+    assert re.fullmatch(r"[0-9A-F]{40}", _pin())
 
 
 def test_the_readme_publishes_the_pin() -> None:

@@ -289,6 +289,15 @@ webhook secret. `<site-root>` must be the site path in the service's `ReadWriteP
    and the answers stay the same after a new generation is published. The redirects under `/pool`
    are not protected: they point at assets that GitHub serves in public anyway.
 
+   Leave one file open: `/apt/dists/stable/InRelease`. The hourly watch reads it with no login, and
+   behind a login it alerts `served-unreadable` ("the public site answered 401") every hour. The
+   file is signed metadata that anyone may read. In OpenLiteSpeed add a context for exactly that
+   path and no realm: `context exp:^/apt/dists/stable/InRelease$`, with `location` set to the file
+   and `allowBrowse 1`. A context named by the plain path did not take effect (measured: it still
+   answered 401), and the regular-expression form answers 200 while `Release.gpg`, `/apt/` and
+   `/rpm/` still answer 401. A panel may rewrite the vhost file: check this answer after any panel
+   action.
+
 7. Set up the deploy: the user the release workflow logs in as, its locked key, the one sudo line,
    the files the script reads, and the script itself, which is the only file you copy by hand.
    `<deploy-public-key>` is the public half of a new key pair made for this alone (see "Deploying a
@@ -578,10 +587,10 @@ public site and fails, and sends a chat message, when:
   with the exact GitHub Releases URL of a product in `products.yml`, or no package is listed.
 
 The pin file holds the primary fingerprint, which does not change when a signing subkey rotates:
-edit it only with a new master key, in the same change as its keyring release. Until the key
-ceremony it holds a placeholder, and the watch fails on it by design. The workflow is started by
-hand (Actions, `Platform watch`) until the site is live; the weekly schedule is added at the
-cutover. To run it from a checkout, which needs `gpg`, `gpgv` and `dpkg-deb`:
+edit it only with a new master key, in the same change as its keyring release. A placeholder in
+it fails the watch. The workflow is started by hand (Actions, `Platform watch`) until the site is
+live; the weekly schedule is added at the cutover. To run it from a checkout, which needs `gpg`,
+`gpgv` and `dpkg-deb`:
 
 ```sh
 PYTHONPATH=. python3 tools/platform_watch.py --site https://pkg.rabib.me \

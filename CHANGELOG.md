@@ -445,6 +445,11 @@ All notable changes to this project are documented here. The format follows
 - The key rotation step now says to switch to the new subkey at least 21 days before the old one
   expires, not 14: the publisher refuses a subkey with 14 days or fewer left, so 14 days left no
   margin.
+- The primary key fingerprint is published (`docs`): the pin file, the README and the install
+  guide (twice) hold the fingerprint of the production master key instead of the placeholder. The
+  tests that required a placeholder now tie all four places to the one value, and the install guide
+  test accepts no other fingerprint in the guide. The outside watch still refuses a placeholder in
+  its pin file. The weekly schedule of the watch waits for the cutover.
 
 ### Fixed
 
@@ -506,6 +511,8 @@ All notable changes to this project are documented here. The format follows
   that was refused. The dnf removal block now takes the imported key out of rpm's key store (one
   rule for rpm 4 and for rpm 6, which names the key differently), and `setup.sh` takes out a key
   only if that run imported it. Its comment now says what is put back and what is not.
+- The runbook now says that a site behind a login must leave `/apt/dists/stable/InRelease` open:
+  the hourly watch reads it with no login and otherwise alerts `served-unreadable` every hour.
 
 ### Security
 
@@ -519,3 +526,6 @@ All notable changes to this project are documented here. The format follows
   500. Each 500 the receiver decides on or catches writes one `pkg-hook: <reason>` line to the
   error log with a fixed reason code and never a path, a secret or an exception message. A fatal
   error PHP cannot catch (the memory or time limit) is logged by PHP itself.
+- The security notes now say that the cosign bundle relies on ECDSA P-256 keys, that the December
+  2026 cryptography disclosures by Anthropic and OpenAI name no algorithm, and that the publisher's
+  only control is taking a new Sigstore trusted root.

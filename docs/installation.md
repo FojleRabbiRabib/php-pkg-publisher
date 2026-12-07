@@ -23,7 +23,7 @@ anything on your machine. Both flows below stop at that comparison.
 The fingerprint to compare with:
 
 ```text
-<fingerprint published with the key ceremony>
+1CD12591CBFE60B82CE53A9C0A24DBAFBADDD2CE
 ```
 
 The primary key and the signing subkey that signs the repository are both listed; the primary
@@ -38,7 +38,7 @@ stops, before the keyring package is installed, imported or written, when the ke
 is another (a missing gpg is installed from your distribution first, to read the key):
 
 ```sh
-sh setup.sh --fingerprint <fingerprint published with the key ceremony>
+sh setup.sh --fingerprint 1CD12591CBFE60B82CE53A9C0A24DBAFBADDD2CE
 ```
 
 Without the option the key is installed whatever it is, so compare the printed fingerprint with
