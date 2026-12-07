@@ -2,7 +2,7 @@
 # Copyright 2026 Fojle Rabbi (Rabib)
 [project]
 name = "php-pkg-publisher"
-version = "0.0.0"
+version = "0.1.0"
 description = "Signed APT and RPM repository platform for PHP extensions"
 readme = "README.md"
 requires-python = ">=3.10"

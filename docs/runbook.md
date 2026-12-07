@@ -620,7 +620,8 @@ A release candidate sorts before its own final release, so the final release of 
 can follow it, and a candidate is refused once its final release is installed.
 
 1. In `CHANGELOG.md`, move the entries of `## [Unreleased]` under a new
-   `## [<version>] - YYYY-MM-DD` heading, and merge that change to `main`.
+   `## [<version>] - YYYY-MM-DD` heading, set `version` in `pyproject.toml` to the same number,
+   and merge that change to `main`.
 2. Check the notes the release will carry. This fails in the same way the workflow does:
 
    ```sh
