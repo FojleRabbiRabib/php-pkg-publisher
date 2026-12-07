@@ -197,8 +197,14 @@ def test_the_command_fails_with_one_line_and_prints_no_notes(
     assert capsys.readouterr().err.startswith("RELEASE NOTES FAILED: ")
 
 
-def test_the_real_changelog_has_sections_this_tool_can_read() -> None:
+def test_the_real_changelog_has_sections_this_tool_can_read_and_a_dated_newest_release() -> None:
     text = release_notes.DEFAULT_CHANGELOG.read_text(encoding="utf-8")
     sections = release_notes._sections(text)
-    assert sections[0][0] == release_notes.UNRELEASED
-    assert [name for name, _date, _body in sections].count(release_notes.UNRELEASED) == 1
+    names = [name for name, _date, _body in sections]
+    # [Unreleased] exists only while entries wait for a release, and then it comes first
+    assert names.count(release_notes.UNRELEASED) <= 1
+    if release_notes.UNRELEASED in names:
+        assert names[0] == release_notes.UNRELEASED
+    # the newest released section has a real date
+    (name, date_text, _body) = next(s for s in sections if s[0] != release_notes.UNRELEASED)
+    release_notes._date(date_text, name)
